@@ -1,3 +1,4 @@
+import { setupFlipperKeys } from './flipper-keys.js';
 import { createRolloverLights } from './rollovers.js';
 import { createTableSound } from './sound.js';
 import { createArtStudio } from './art-studio.js';
@@ -11,7 +12,7 @@ const buttons=[byId('left'),byId('right')];
 byId('theme').textContent=byId('table-name').textContent=table.name;
 const sound=createTableSound(byId('game-sound'));
 for (const button of document.querySelectorAll('[data-preview-hit]')) {
-  button.addEventListener('click', () => { sound.unlock(); sound.play(button.dataset.previewHit); });
+  button.addEventListener('click', () => { sound.unlock(); sound.play(button.dataset.previewHit, null, text => { byId('sound-take').textContent = text; }); });
 }
 const lights = createRolloverLights();
 let rewardTimer;
@@ -33,7 +34,37 @@ const game = createGame((message, effect, stage, lane) => {
 const view=createView(field,game);
 byId('lane-points').textContent=game.laneBank.points;
 byId('lane-bonus').textContent=game.laneBank.bonus;
+const gravity=byId('ball-gravity'), gravityPanel=byId('gravity-panel');
+const resetGravity=byId('gravity-reset'), gravityValue=byId('gravity-value'), gravityNote=byId('gravity-note');
+const gravityKey='midom.pinball.gravityPercent.v1';
+try {
+  const saved=localStorage.getItem(gravityKey);
+  if(saved!==null) game.setGravity(Number(saved));
+} catch { /* The game retains its setting across replays even in a sandbox. */ }
+function syncGravity(){
+  const locked=game.gravityLocked, percent=game.gravityPercent;
+  gravityPanel.hidden=game.phase==='editing';
+  gravityPanel.classList.toggle('locked',locked);
+  gravity.disabled=locked;
+  resetGravity.disabled=locked||percent===100;
+  const hint=locked?'Locked until game over':game.phase==='over'?'Ready for the next game':'Locks on first launch';
+  if(gravityNote.textContent!==hint)gravityNote.textContent=hint;
+  if(gravityValue.value!==percent+'%' || !gravity.hasAttribute('aria-valuetext')){
+    gravity.value=String(percent);
+    gravityValue.value=percent+'%';
+    gravity.setAttribute('aria-valuetext',percent+' percent of normal gravity');
+  }
+}
+function chooseGravity(percent){
+  game.setGravity(percent);
+  gravity.value=String(game.gravityPercent);
+  syncGravity();
+  try { localStorage.setItem(gravityKey,String(game.gravityPercent)); } catch {}
+}
+gravity.addEventListener('input',()=>chooseGravity(gravity.valueAsNumber));
+resetGravity.addEventListener('click',()=>{chooseGravity(100);gravity.focus({preventScroll:true});});
 function sync(){
+  syncGravity();
 
   byId('score').textContent=String(game.score).padStart(6,'0');
   byId('ball-count').textContent=game.inPlay;
@@ -67,18 +98,18 @@ buttons.forEach((button,i)=>{
   for(const name of ['pointerup','pointercancel','lostpointercapture'])button.addEventListener(name,e=>flip(i,e.pointerId,false));
   button.addEventListener('click',e=>{if(e.detail===0){flip(i,'activate',true);setTimeout(()=>flip(i,'activate',false),110);}});
 });
-const keys={ArrowLeft:0,KeyZ:0,ArrowRight:1,KeyM:1};
+const {keys,dialog:keyDialog}=setupFlipperKeys(game,field,release,focusTable);
 window.addEventListener('keydown',e=>{
-  if(game.phase==='editing')return;
-  if(e.target===power && e.code==='Space' && !e.ctrlKey && !e.metaKey && !e.altKey){
+  if(keyDialog.open || game.phase==='editing' || e.defaultPrevented)return;
+  if((e.target===power || e.target===gravity) && e.code==='Space' && !e.ctrlKey && !e.metaKey && !e.altKey){
     e.preventDefault();if(!e.repeat)fire();return;
   }
-  if(e.ctrlKey||e.altKey||e.metaKey||e.target.closest('summary,a,input,textarea')||e.target.closest('#workshop,#art-studio'))return;
-  if(e.code in keys){e.preventDefault();flip(keys[e.code],e.code,true);}
+  if(e.ctrlKey||e.altKey||e.metaKey||e.target.closest('summary,a,input,textarea,select,[contenteditable]')||e.target.closest('#workshop,#art-studio'))return;
+  if(keys.has(e.code)){e.preventDefault();if(!e.repeat)flip(keys.get(e.code),e.code,true);}
   else if(e.code==='Space'&&!e.target.closest('button')){e.preventDefault();if(!e.repeat)fire();}
   else if(e.code==='KeyP'&&!e.repeat){e.preventDefault();game.pause();}
 });
-window.addEventListener('keyup',e=>{if(e.code in keys)flip(keys[e.code],e.code,false);});
+window.addEventListener('keyup',e=>{if(keys.has(e.code))flip(keys.get(e.code),e.code,false);});
 function suspend(){release();if(game.phase==='playing')game.pause();}
 window.addEventListener('blur',suspend);document.addEventListener('visibilitychange',()=>{if(document.hidden)suspend();});
 field.addEventListener('pointerdown',e=>{if(game.phase!=='editing' && e.target.tagName!=='BUTTON')focusTable();});

@@ -7,17 +7,24 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
   const source = el('layout-source');
   const status = el('piece-position');
   const angle = el('deflector-angle');
+  const powerPanel=el('piece-power');
+  const levels=[...powerPanel.querySelectorAll('[data-power]')];
+  const strength=['Passive rail','Light kick','Medium kick','Strong kick'];
   const pieces = [
     ...game.bumpers.map((body,i) => ({body,label:'Bumper '+(i+1),tag:'B'+(i+1),radius:body.radius,z:3.4})),
     ...game.deflectors.map((body,i) => ({body,label:'Deflector '+(i+1),tag:'D'+(i+1),originalDx:body.dx,originalDy:body.dy,radius:Math.hypot(body.dx,body.dy)+1.35,z:1.5})),
-    {body:game.laneBank,label:'Rollover bank',tag:'ABC',radius:game.laneBank.halfLength+.85,z:1}
+    {body:game.laneBank,label:'Rollover bank',tag:'ABC',radius:game.laneBank.halfLength+.85,z:1},
+    ...game.extras.map((body,i)=>({body,pivot:true,label:'Extra '+(i?'right':'left')+' flipper',
+      tag:i?'R':'L',control:el(i?'extra-right':'extra-left'),radius:table.flipperRadius,z:4.2}))
   ];
   const positions = () => pieces.map(({body}) => ({x:body.x,y:body.y,active:body.active!==false,
+    ...(body.power===undefined ? {} : {power:body.power}),
     ...(body.dx===undefined ? {} : {tilt:body.tilt ?? 'original'})}));
   const original = positions();
   const legacyKey = 'midom.pinball.layout.v1:'+JSON.stringify([table.layoutId ?? table.name,table.bumpers,table.deflectors,table.rails]);
   const previousKey = legacyKey+':'+JSON.stringify(table.laneBank);
-  const storageKey = 'slots-v2:'+previousKey;
+  const oldSlotKey='slots-v2:'+previousKey;
+  const storageKey='slots-v3:'+previousKey+':'+JSON.stringify(table.extraFlippers);
   let selected=0, before, priorPhase, priorMessage, drag;
   const handles=[];
   function setTilt(piece, tilt='original') {
@@ -35,6 +42,11 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
   function placeAll(layout) {
     layout.forEach((p,i)=>{
       const piece=pieces[i];Object.assign(piece.body,{x:p.x,y:p.y,active:p.active!==false});
+      if(!piece.pivot && piece.body!==game.laneBank){
+        const min=piece.originalDx===undefined?1:0;
+        piece.body.power=Number.isInteger(p.power)&&p.power>=min&&p.power<=3?p.power:original[i].power;
+        piece.body.flash=0;
+      }
       if(piece.originalDx!==undefined)setTilt(piece,p.tilt);
     });
   }
@@ -55,11 +67,50 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
     const angle=Math.min(.38,Math.max(-.6,Math.atan2(y,x)));
     return distanceToRail({x,y},[0,0,table.flipperLength*Math.cos(angle),table.flipperLength*Math.sin(angle)]);
   }
+  // Sample the two arms and tip arc at intervals under two units. The extra
+  // .15 margin covers the gap between samples at the required ball clearance.
+  const outline=[];
+  for(let n=0;n<=10;n++){
+    const length=table.flipperLength*n/10;
+    for(const a of [-.6,.38])outline.push([length*Math.cos(a),length*Math.sin(a)]);
+    const a=-.6+.98*n/10;
+    outline.push([table.flipperLength*Math.cos(a),table.flipperLength*Math.sin(a)]);
+  }
+  // The left wall and the inside of the shooter lane are the playable edges.
+  // A hinge can sit directly beside either rail, but its whole swing must fit.
+  const railRadius=.85, inset=table.flipperRadius+railRadius;
+  const leftEdge=Math.ceil(3+inset), rightEdge=Math.floor(table.width-13-inset);
+  function pivotRange(side){
+    return [leftEdge+(side<0?table.flipperLength:0),rightEdge-(side>0?table.flipperLength:0)];
+  }
+  function fitsPivot(i,p,layout){
+    const f={x:p.x,y:p.y,side:pieces[i].body.side};
+    const r=table.flipperRadius, gap=2*table.ballRadius, reach=r+gap;
+    const [lo,hi]=pivotRange(f.side);
+    if(p.x<lo||p.x>hi||
+        p.y-table.flipperLength*Math.sin(.6)-r<6||p.y+table.flipperLength*Math.sin(.38)+r>132)return false;
+    if((priorPhase==='playing'||priorPhase==='paused')&&game.balls.some(b=>b.state==='playing' && flipperClearance(b,f)<r+table.ballRadius+1))return false;
+    const others=[...table.flippers];
+    for(let j=0;j<layout.length;j++){
+      if(j===i||!layout[j].active)continue;
+      if(pieces[j].pivot)others.push({...layout[j],side:pieces[j].body.side});
+      else if(centers(j,layout[j]).some(q=>flipperClearance(q,f)<reach+pieces[j].radius))return false;
+    }
+    const nearby=table.rails.filter(rail=>distanceToRail(f,rail)<table.flipperLength+reach+1);
+    return outline.every(([dx,dy])=>{
+      const q={x:f.x+dx*f.side,y:f.y+dy};
+      // No ball passage is needed behind a fixed pin. Gradually restore
+      // the full ball gap toward the moving tip, including on sloped returns.
+      const clearance=r+railRadius+Math.min(gap+.15,.35*Math.hypot(dx,dy));
+      return nearby.every(rail=>distanceToRail(q,rail)>=clearance)&&others.every(o=>flipperClearance(q,o)>=reach+r+.15);
+    });
+  }
   const deflectorBottom=Math.min(...table.flippers.map(f=>f.y))-2*table.ballRadius;
   function fits(i,p,layout) {
     if(p?.active===false)return true;
     const r=pieces[i].radius,gap=2*table.ballRadius;
     if(!Number.isFinite(p?.x)||!Number.isFinite(p?.y))return false;
+    if(pieces[i].pivot)return fitsPivot(i,p,layout);
     const isBar=pieces[i].originalDx!==undefined;
     const bottom=isBar?deflectorBottom:104;
     return centers(i,p).every(center=>{
@@ -67,7 +118,11 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
       if(isBar && table.flippers.some(f=>flipperClearance(center,f)<r+table.flipperRadius+gap))return false;
       if(table.rails.some(rail=>distanceToRail(center,rail)<r+.85+gap))return false;
       if((priorPhase==='playing'||priorPhase==='paused')&&game.balls.some(b=>b.state==='playing' && Math.hypot(center.x-b.x,center.y-b.y)<r+table.ballRadius+1))return false;
-      return layout.every((other,j)=>i===j||other.active===false||centers(j,other).every(q=>Math.hypot(center.x-q.x,center.y-q.y)>=r+pieces[j].radius+gap));
+      return layout.every((other,j)=>{
+        if(i===j||other.active===false)return true;
+        if(pieces[j].pivot)return flipperClearance(center,{...other,side:pieces[j].body.side})>=r+table.flipperRadius+gap;
+        return centers(j,other).every(q=>Math.hypot(center.x-q.x,center.y-q.y)>=r+pieces[j].radius+gap);
+      });
     });
   }
   function migratePositions(old, shift) {
@@ -80,36 +135,46 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
       return entry?{x:entry.x+shift,y:entry.y,active:true}:{...p};
     });
   }
+  // Older layouts were centered on boards 120 or 100 units wide. Translate
+  // the whole assembly, including optional pivots, without scaling its parts.
+  function fromPriorBoard(){
+    if(table.width!==144||table.bumpers.length!==3||table.deflectors.length!==2||table.extraFlippers?.length)return null;
+    const id=table.layoutId ?? table.name;
+    const prefix='midom.pinball.layout.v1:';
+    const bumpers=table.bumpers.map(b=>({...b,x:b.x-12}));
+    const deflectors=table.deflectors.map(d=>({...d,x:d.x-12}));
+    const bank={...table.laneBank,x:table.laneBank.x-12};
+    const rails=[[3,24,13,8],[13,8,25,4],[25,4,92,4],
+      [92,4,98.5,5.2],[98.5,5.2,104.5,8.6],[104.5,8.6,109.7,14],
+      [109.7,14,113.7,21],[113.7,21,116.1,29.2],[116.1,29.2,117,38],
+      [3,24,3,113],[3,113,35,133],[117,38,117,146],[117,146,107,146],[107,146,107,35],[107,112,79,133]];
+    const diagonal=[...rails.slice(0,3),[92,4,117,24],...rails.slice(9)];
+    diagonal[6]=[117,24,117,146];
+    const short=arch=>[[3,24,13,8],[13,8,25,4],[25,4,arch,4],[arch,4,117,24],
+      [3,24,3,99],[3,99,35,119],[117,24,117,146],[117,146,107,146],[107,146,107,35],[107,98,79,119]];
+    for(const old of [rails,diagonal,short(92),short(94)]){
+      const key=prefix+JSON.stringify([id,bumpers,deflectors,old]);
+      const full=key+':'+JSON.stringify(bank);
+      const slots=JSON.parse(localStorage.getItem('slots-v3:'+full+':[]')||localStorage.getItem('slots-v2:'+full));
+      if(Array.isArray(slots))return slots.map(p=>({...p,x:p.x+12}));
+      const earlier=migratePositions(JSON.parse(localStorage.getItem(full)||localStorage.getItem(key)),12);
+      if(earlier)return earlier;
+    }
+    const narrow=prefix+JSON.stringify([id,[{x:30,y:38,radius:7,points:100},{x:63,y:40,radius:7,points:100},{x:47,y:63,radius:8,points:200}],
+      [{x:18,y:77,dx:4,dy:5},{x:72,y:77,dx:4,dy:-5}],[[3,24,13,8],[13,8,25,4],[25,4,74,4],[74,4,97,24],[3,24,3,99],[3,99,25,119],[97,24,97,146],[97,146,87,146],[87,146,87,35],[87,98,69,119]]]);
+    return migratePositions(JSON.parse(localStorage.getItem(narrow+':'+JSON.stringify({...bank,x:45}))||localStorage.getItem(narrow)),22);
+  }
   try {
-    let saved=JSON.parse(localStorage.getItem(storageKey));
-    // The previous top-right corner was one diagonal. Keep compatible visitor layouts.
-    if(!saved && table.width===120 && table.rails.length===15){
-      const oldRails=[...table.rails.slice(0,3),[92,4,117,24],...table.rails.slice(9)];
-      oldRails[6]=[117,24,117,146];
-      const key='slots-v2:midom.pinball.layout.v1:'+JSON.stringify([table.layoutId ?? table.name,table.bumpers,table.deflectors,oldRails])+':'+JSON.stringify(table.laneBank);
-      saved=JSON.parse(localStorage.getItem(key));
-    }
-    // The lower returns moved below the editable area. Reuse saved wide-table layouts.
-    if(!saved && table.width===120 && table.flippers[0]?.y===134){
-      for(const arch of [92,94]){
-        const oldRails=[[3,24,13,8],[13,8,25,4],[25,4,arch,4],[arch,4,117,24],
-          [3,24,3,99],[3,99,35,119],[117,24,117,146],[117,146,107,146],[107,146,107,35],[107,98,79,119]];
-        const oldKey='slots-v2:midom.pinball.layout.v1:'+JSON.stringify([table.layoutId ?? table.name,table.bumpers,table.deflectors,oldRails])+':'+JSON.stringify(table.laneBank);
-        saved=JSON.parse(localStorage.getItem(oldKey));
-        if(saved)break;
-      }
-    }
+    let saved=JSON.parse(localStorage.getItem(storageKey)||localStorage.getItem(oldSlotKey));
     if(!saved)saved=migratePositions(JSON.parse(localStorage.getItem(previousKey)||localStorage.getItem(legacyKey)),0);
-    if(!saved && table.width===120 && table.bumpers.length===3 && table.deflectors.length===2){
-      // Bring an existing narrow-table layout across to the center of the wider playfield.
-      const narrowKey='midom.pinball.layout.v1:'+JSON.stringify([table.layoutId ?? table.name,[{"x":30,"y":38,"radius":7,"points":100},{"x":63,"y":40,"radius":7,"points":100},{"x":47,"y":63,"radius":8,"points":200}],[{"x":18,"y":77,"dx":4,"dy":5},{"x":72,"y":77,"dx":4,"dy":-5}],[[3,24,13,8],[13,8,25,4],[25,4,74,4],[74,4,97,24],[3,24,3,99],[3,99,25,119],[97,24,97,146],[97,146,87,146],[87,146,87,35],[87,98,69,119]]]);
-      saved=migratePositions(JSON.parse(localStorage.getItem(narrowKey+':'+"{\"x\":45,\"y\":20,\"spacing\":10,\"halfLength\":4.5,\"points\":75,\"bonus\":300}")||localStorage.getItem(narrowKey)),10);
-    }
+    if(!saved)saved=fromPriorBoard();
+    if(Array.isArray(saved)&&saved.length===pieces.length-game.extras.length)saved.push(...original.slice(saved.length));
     if(Array.isArray(saved)&&saved.length===pieces.length&&saved.every(p=>Number.isFinite(p?.x)&&Number.isFinite(p?.y)&&typeof p.active==='boolean')&&saved.every((p,i)=>fits(i,p,saved)))placeAll(saved);
   } catch { /* Preview storage may be unavailable. Layout source is still usable. */ }
   function updateSource() {
     const group=(name,items,keys)=>name+': [\n'+items.filter(item=>item.active).map(item=>'  { '+keys.map(k=>k+': '+item[k]).join(', ')+' }').join(',\n')+'\n],';
-    source.value=group('bumpers',game.bumpers,['x','y','radius','points'])+'\n'+group('deflectors',game.deflectors,['x','y','dx','dy']);
+    source.value=group('bumpers',game.bumpers,['x','y','radius','points','power'])+'\n'+group('deflectors',game.deflectors,['x','y','dx','dy','power']);
+    source.value+='\n'+group('extraFlippers',game.extras,['x','y','side']);
     const bank=game.laneBank;
     const keys=['x','y','spacing','halfLength','points','bonus'];
     source.value+='\nlaneBank: { '+keys.map(k=>k+': '+bank[k]).join(', ')+' },';
@@ -120,26 +185,83 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
   }
   function select(i,notice='') {
     selected=i;const {label,body}=pieces[i];
+    powerPanel.hidden=body===game.laneBank||pieces[i].pivot;
+    if(!powerPanel.hidden){
+      const bar=body.dx!==undefined;
+      powerPanel.classList.toggle('bar',bar);
+      el('piece-power-label').textContent=label+' power';
+      el('power-description').textContent=strength[body.power];
+      for (const button of levels) {
+        const n=Number(button.dataset.power);
+        button.hidden=n===0&&!bar;
+        button.setAttribute('aria-pressed',String(n===body.power));
+      }
+    }
     el('deflector-angle-row').hidden = body.dx===undefined;
     if(body.dx!==undefined)angle.value=body.dx===0?'vertical':body.dx*body.dy>0?'left':'right';
     handles.forEach((h,j)=>h.setAttribute('aria-pressed',String(j===i)));
     status.textContent=label+' · X '+body.x+' · Y '+body.y+'. '+notice;
   }
+  for(const button of levels)button.addEventListener('click',()=>{
+    const {body}=pieces[selected], level=Number(button.dataset.power);
+    if(game.phase!=='editing'||pieces[selected].pivot||body===game.laneBank||!body.active||button.hidden)return;
+    body.power=level;body.flash=0;
+    select(selected,'Power '+level+'.');updateSource();
+  });
   angle.addEventListener('change',()=>{
     const piece=pieces[selected];
     if(game.phase!=='editing' || piece.originalDx===undefined)return;
     setTilt(piece,angle.value);select(selected,'Angle updated.');updateSource();
   });
-  function move(i,x,y) {
-    const point={x:Math.round(x),y:Math.round(y)};
-    if(!fits(i,point,positions())) {select(i,'Leave room for the ball and nearby pieces.');return;}
-    Object.assign(pieces[i].body,point);align();select(i);updateSource();
+  // A fast drag can pass straight over the last legal pixel. Try nearby grid
+  // points in distance order so the pivot follows the rail instead of freezing.
+  const offsets=[];
+  for(let x=-6;x<=6;x++)for(let y=-6;y<=6;y++)if(x*x+y*y<=36)offsets.push({x,y});
+  offsets.sort((a,b)=>a.x*a.x+a.y*a.y-b.x*b.x-b.y*b.y);
+  function move(i,x,y,keyboard=false) {
+    const piece=pieces[i], body=piece.body, layout=positions();
+    const target={x:Math.round(x),y:Math.round(y)};
+    let point;
+    if(!piece.pivot){
+      if(fits(i,target,layout))point=target;
+    }else if(keyboard){
+      const dx=target.x-body.x,dy=target.y-body.y;
+      for(let n=Math.max(Math.abs(dx),Math.abs(dy));n>=1;n--){
+        const p={x:body.x+n*Math.sign(dx),y:body.y+n*Math.sign(dy)};
+        if(fits(i,p,layout)){point=p;break;}
+      }
+    }else{
+      const [lo,hi]=pivotRange(body.side);
+      const cx=Math.max(lo,Math.min(hi,target.x));
+      const cy=Math.max(18,Math.min(123,target.y));
+      for(const d of offsets){
+        const p={x:cx+d.x,y:cy+d.y};
+        if(fits(i,p,layout)){point=p;break;}
+      }
+    }
+    if(!point){
+      if(!piece.pivot){select(i,'Leave room for the ball and nearby pieces.');return;}
+      const [lo,hi]=pivotRange(body.side);
+      const atWall=(target.x<lo&&body.x===lo)||(target.x>hi&&body.x===hi);
+      select(i,atWall?'At the side rail.':'Swing blocked. Try a different height or move a nearby piece.');return;
+    }
+    Object.assign(body,point);align();updateSource();
+    select(i,point.x===target.x&&point.y===target.y?'':'Nearest clear position.');
   }
+  // A selected flipper can jump across obstacles directly to a clear spot.
+  host.addEventListener('click',e=>{
+    const p=pieces[selected];
+    if(game.phase!=='editing'||drag||!p.pivot||!p.body.active||e.target.closest('button'))return;
+    const box=host.getBoundingClientRect(),o=view.project(0,0,p.z),u=view.project(1,1,p.z);
+    handles[selected].focus({preventScroll:true});
+    move(selected,(e.clientX-box.left-o.x)/(u.x-o.x),(e.clientY-box.top-o.y)/(u.y-o.y));
+  });
   const groups=[
     {id:'b', bodies:game.bumpers, minimum:Math.min(3,table.bumpers.length)},
     {id:'d', bodies:game.deflectors, minimum:Math.min(2,table.deflectors.length)}
   ];
   function updateCounts(){
+    for(const p of pieces)if(p.pivot)p.control.checked=p.body.active;
     for(const {id,bodies,minimum} of groups){
       const count=bodies.filter(b=>b.active).length;
       el('count-'+id).textContent=count+' / '+bodies.length;
@@ -150,6 +272,13 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
   function freePosition(index,body){
     const layout=positions();
     if(fits(index,{x:body.x,y:body.y},layout))return {x:body.x,y:body.y};
+    if(pieces[index].pivot){
+      const spots=[];
+      const [lo,hi]=pivotRange(body.side);
+      for(let y=18;y<=123;y++)for(let x=lo;x<=hi;x++)spots.push({x,y});
+      const d=p=>(p.x-body.x)**2+(p.y-body.y)**2;
+      return spots.sort((a,b)=>d(a)-d(b)).find(p=>fits(index,p,layout));
+    }
     let best=null,distance=Infinity;
     for(let y=12;y<=(body.dx===undefined?99:deflectorBottom);y+=2)for(let x=10;x<=table.width-20;x+=2){
       const d=(x-body.x)**2+(y-body.y)**2;
@@ -179,11 +308,29 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
   }
   const arrows={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]};
   pieces.forEach((p,i)=>{
+    if(p.pivot)p.control.addEventListener('change',()=>{
+      if(game.phase!=='editing')return;
+      const enabled=p.control.checked;
+      if(enabled){
+        const point=freePosition(i,p.body);
+        if(!point){p.control.checked=false;select(selected,'Make room for the full swing, then try again.');return;}
+        Object.assign(p.body,point);
+      }
+      p.body.active=enabled;
+      align();updateSource();
+      if(enabled){
+        handles[i].focus({preventScroll:true});
+        select(i,'Drag the pivot or use the arrow keys.');
+      }else{
+        const next=selected===i?pieces.findIndex(other=>other.pivot && other.body.active):selected;
+        select(next<0?0:next,p.label+' removed.');
+      }
+    });
     const h=document.createElement('button');h.type='button';h.textContent=p.tag;
-    h.className='handle'+(p.body.dx!==undefined?' bar':'');h.style.width='29px';h.style.height='26px';h.hidden=true;
+    h.className='handle'+(p.pivot?' pivot':p.body.dx!==undefined?' bar':'');h.style.width='29px';h.style.height='26px';h.hidden=true;
     h.setAttribute('aria-label','Move '+p.label.toLowerCase());h.title=p.label+' · drag or use arrow keys';host.append(h);handles.push(h);
     h.addEventListener('focus',()=>select(i));
-    h.addEventListener('keydown',e=>{const delta=arrows[e.key];if(!delta)return;e.preventDefault();e.stopPropagation();const n=e.shiftKey?5:1;move(i,p.body.x+n*delta[0],p.body.y+n*delta[1]);});
+    h.addEventListener('keydown',e=>{const delta=arrows[e.key];if(!delta)return;e.preventDefault();e.stopPropagation();const n=e.shiftKey?5:1;move(i,p.body.x+n*delta[0],p.body.y+n*delta[1],true);});
     h.addEventListener('pointerdown',e=>{
       if(drag || e.button!==0)return;e.preventDefault();e.stopPropagation();h.focus({preventScroll:true});select(i);
       const start=view.project(p.body.x,p.body.y,p.z),unit=view.project(p.body.x+1,p.body.y+1,p.z);
@@ -195,6 +342,7 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
   function show(open) {
     host.classList.toggle('editing',open);toggle.setAttribute('aria-expanded',String(open));toggle.hidden=open;
     el('edit-panel').hidden=el('edit-actions').hidden=!open;
+    el('change-keys').hidden=el('art-studio').hidden=open;
     el('play-help').hidden=host.parentElement.querySelector('.buttons').hidden=open;
     handles.forEach((h,i)=>h.hidden=!open||pieces[i].body.active===false);syncControls();updateCounts();
   }

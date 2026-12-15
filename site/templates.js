@@ -8,7 +8,7 @@ function crop(image,x,y,w,h){
 export function splitSheet(image,id){
   const w=image.naturalWidth||image.width,h=image.naturalHeight||image.height;
   if(!w||!h)throw Error('Missing dimensions');
-  if(id==='surface')return {surface:Math.abs(w/h-9/16)<.015?crop(image,0,(h-w*1.25)/2,w,w*1.25):image};
+  if(id==='surface')return {surface:Math.abs(w/h-9/16)<.015?crop(image,0,(h-w*150/table.width)/2,w,w*150/table.width):image};
   const parts={};
   if(id==='bumperAtlas'){
     if(Math.abs(w/h-1)>.02)throw Error('Expected square atlas');
@@ -20,22 +20,23 @@ export function splitSheet(image,id){
   return parts;
 }
 function playfield(ctx,game){
-  ctx.save();ctx.translate(0,190);ctx.scale(6,6);ctx.lineWidth=.45;
+  ctx.save();const scale=ctx.canvas.width/table.width;
+  ctx.translate(0,(ctx.canvas.height-150*scale)/2);ctx.scale(scale,scale);ctx.lineWidth=3/scale;
   const line=(x,y,a,b)=>{ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(a,b);ctx.stroke();};
   const ring=(x,y,r)=>{ctx.beginPath();ctx.arc(x,y,r,0,2*Math.PI);ctx.stroke();};
-  ctx.strokeRect(.25,.25,119.5,149.5);
+  ctx.strokeRect(.25,.25,table.width-.5,149.5);
   for(const rail of table.rails)line(...rail);
   for(const b of game.bumpers)if(b.active)ring(b.x,b.y,b.radius);
   for(const d of game.deflectors)if(d.active)line(d.x-d.dx,d.y-d.dy,d.x+d.dx,d.y+d.dy);
   const bank=game.laneBank;
   for(let i=0;i<=bank.labels.length;i++){const x=bank.x+(i-bank.labels.length/2)*bank.spacing;line(x,bank.y-bank.halfLength,x,bank.y+bank.halfLength);}
-  for(const f of table.flippers){ctx.save();ctx.translate(f.x,f.y);ctx.scale(f.side,1);ctx.rotate(.38);const r=table.flipperRadius;ctx.beginPath();ctx.roundRect(-r,-r,table.flipperLength+2*r,2*r,r);ctx.stroke();ctx.restore();}
-  ctx.strokeRect(35,143,29,6);ctx.translate(56,90);ctx.rotate(-.13);ctx.strokeRect(-33,-5,66,8);ctx.restore();
+  for(const f of game.flippers)if(f.active){ctx.save();ctx.translate(f.x,f.y);ctx.scale(f.side,1);ctx.rotate(.38);const r=table.flipperRadius;ctx.beginPath();ctx.roundRect(-r,-r,table.flipperLength+2*r,2*r,r);ctx.stroke();ctx.restore();}
+  ctx.strokeRect(table.width/2-25,143,29,6);ctx.translate(table.width/2-4,90);ctx.rotate(-.13);ctx.strokeRect(-33,-5,66,8);ctx.restore();
 }
 export function createTemplates(game){
   const el=id=>document.getElementById('ai-'+id),canvas=el('map'),ctx=canvas.getContext('2d');
   const options={
-    surface:['Playfield','Keep the center 720 × 900 area for the table. The top and bottom 190 pixels are trimmed. Leave the slanted title strip and hardware outlines clear.'],
+    surface:['Playfield','Keep the center 720 × 750 area for the table. The top and bottom 265 pixels are trimmed. Leave the slanted title strip and hardware outlines clear.'],
     bumperAtlas:['Bumper atlas','Center nine distinct medallions in the circles. Read left to right, then down. The first five supply bumpers 1–5. The other four are spare designs. Keep important details inside the rims.'],
     cabinetAtlas:['Cabinet artwork','Fill the upper 1160 × 232 marquee and lower 1160 × 240 apron with matching horizontal illustrations. Leave breathing room around each edge.']
   };

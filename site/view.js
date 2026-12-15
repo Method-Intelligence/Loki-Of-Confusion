@@ -17,14 +17,14 @@ export function cover(c,image,x,y,w,h){
 // 9:16 frame above the flipper pivots, independent of movable hardware.
 function paintPortrait(c, image) {
   const height=136, width=height*image.width/image.height;
-  const center=56.5, left=center-width/2, top=1;
+  const center=W/2-3.5, left=center-width/2, top=1;
   c.save();
   c.fillStyle='#110626';c.fillRect(0,0,W,H);
   // Fan out tapered comic rays along both sides, behind the illustration.
   const inks=['#7018c2','#310c65','#f5118b','#26064f','#9230fc','#33175c'];
   for (const side of [-1,1]) {
     for(let i=0;i<38;i++) {
-      const y=i*5-20, endX=center+side*68;
+      const y=i*5-20, endX=center+side*(W/2+8);
       c.beginPath();c.moveTo(center,70);c.lineTo(endX,y);
       c.lineTo(endX,y+1+(i*7%9)*.52);c.closePath();
       c.fillStyle=inks[i%inks.length];c.fill();
@@ -58,9 +58,9 @@ function makeArt(design){
   }
   text(c,'LAUNCH',W-8,118,1.95,colors.gold,8);for(let y=72;y<107;y+=8){line(c,W-10,y+2,W-8,y,colors.gold,.45);line(c,W-8,y,W-6,y+2,colors.gold,.45);}
   if(design.images.apron){
-    const slot=design.images.portrait?[34.7,141.1,40.6,8.4]:[W/2-25,143,29,6];
+    const slot=design.images.portrait?[W/2-25.3,141.1,40.6,8.4]:[W/2-25,143,29,6];
     c.save();c.beginPath();c.roundRect(...slot,.75);c.clip();cover(c,design.images.apron,...slot);c.restore();
-    text(c,'DRAIN',design.images.portrait?91:W/2+13,147,2.5,colors.mint,15);
+    text(c,'DRAIN',design.images.portrait?W/2+31:W/2+13,147,2.5,colors.mint,15);
   } else {
     text(c,'DRAIN',W/2-3,147,2.5,colors.mint,18);
   }
@@ -115,6 +115,31 @@ function chuteLights(game) {
   }
   return {tile,position};
 }
+// Transient light on the playfield. Keep the art and the steel balls unobscured.
+function hasHit(piece){return piece.active && piece.power>0 && piece.flash>0;}
+function paintHits(c,game){
+  c.save();
+  for(const b of game.bumpers){
+    if(!hasHit(b))continue;
+    const t=Math.min(1,b.flash/.16), r=b.radius+.8;
+    c.globalAlpha=t*(2-t);
+    const glow=c.createRadialGradient(b.x,b.y,r-.7,b.x,b.y,r+5+b.power);
+    glow.addColorStop(0,'#fffde9');glow.addColorStop(.18,'#ffe53c');
+    glow.addColorStop(.46,'#ff9518a0');glow.addColorStop(1,'#ff557000');
+    disc(c,b.x,b.y,r+5+b.power,glow);
+    ring(c,b.x,b.y,r+.45,'#fffde5',1.05);
+  }
+  for(const d of game.deflectors){
+    if(!hasHit(d))continue;
+    const t=Math.min(1,d.flash/.18), alpha=t*(2-t);
+    const stroke=(width,color)=>line(c,d.x-d.dx,d.y-d.dy,d.x+d.dx,d.y+d.dy,color,width);
+    c.globalAlpha=alpha*.14;
+    for(let i=6;i>=1;i--)stroke(4+i*(1.35+d.power*.25),'#14eaff');
+    c.globalAlpha=alpha;
+    stroke(5.5,'#43f6ff');stroke(3.9,'#efffff');
+  }
+  c.restore();
+}
 function make3D(host,game,art,trails){
   const renderer=new THREE.WebGLRenderer({antialias:true,alpha:false});renderer.setPixelRatio(Math.min(devicePixelRatio,2));host.append(renderer.domElement);
   const scene=new THREE.Scene();scene.background=new THREE.Color('#0b284b');
@@ -132,12 +157,18 @@ function make3D(host,game,art,trails){
   streak.material.map.generateMipmaps=false;
   streak.material.map.minFilter=THREE.LinearFilter;
   streak.visible=false;
-  function updateTrails(){
-    const wasVisible=streak.visible;
-    streak.visible=trails.visible();
-    if(!streak.visible || (game.phase==='paused' && wasVisible)) return;
+  let pausedLayer=false;
+  function updateEffects(){
+    const hits=game.bumpers.some(hasHit)||game.deflectors.some(hasHit);
+    const moving=trails.visible();
+    streak.visible=hits||moving;
+    const paused=game.phase==='paused';
+    if(!streak.visible){pausedLayer=false;return;}
+    if(paused && pausedLayer)return;
+    pausedLayer=paused;
     ink.clearRect(0,0,W,H);
-    trails.paint(ink);
+    if(hits)paintHits(ink,game);
+    if(moving)trails.paint(ink);
     streak.material.map.needsUpdate=true;
   }
   function rod(x,y,X,Y,r,material,z){const dx=X-x,dy=Y-y;const m=mesh(new THREE.CapsuleGeometry(r,Math.hypot(dx,dy),4,12),material,(x+X)/2,(y+Y)/2,z);m.rotation.z=Math.atan2(-dy,dx)-Math.PI/2;return m;}
@@ -160,8 +191,10 @@ function make3D(host,game,art,trails){
     dividerMeshes.forEach((m,i)=>m.position.set(bank.x-bankWidth/2+i*bank.spacing,H-bank.y,1));
   }
   const caps=game.bumpers.map(b=>{const base=mesh(new THREE.CylinderGeometry(b.radius,b.radius+.45,2.2,40),pedestal,b.x,b.y,1.2);base.rotation.x=Math.PI/2;const cap=mesh(new THREE.CylinderGeometry(b.radius*.95,b.radius,1.6,40),mat(colors.gold),b.x,b.y,2.5);cap.rotation.x=Math.PI/2;const label=mesh(new THREE.CircleGeometry(b.radius*.965,64),textured(capArt(b)),b.x,b.y,3.36);return {base,cap,label};});
-  const bats=game.flippers.map(f=>{const body=rod(0,0,table.flipperLength,0,table.flipperRadius,goldMat,2);const pin=mesh(new THREE.CylinderGeometry(1.3,1.3,1.1,24),pedestal,f.x,f.y,4.2);pin.rotation.x=Math.PI/2;return body;});
+  const bats=game.flippers.map(f=>{const body=rod(0,0,table.flipperLength,0,table.flipperRadius,goldMat,2);const pin=mesh(new THREE.CylinderGeometry(1.3,1.3,1.1,24),pedestal,f.x,f.y,4.2);pin.rotation.x=Math.PI/2;return {body,pin};});
   const ballGeo=new THREE.SphereGeometry(table.ballRadius,24,18), ballMat=mat('#f3f5f2',.24);
+  const hotBall=mat('#fff4ad',.12,.23);
+  hotBall.emissive.set('#ffde72');hotBall.emissiveIntensity=1.15;
   const shadowGeo=new THREE.CircleGeometry(table.ballRadius*1.20,24);
   const shadowMat=new THREE.MeshBasicMaterial({color:'#06272c',transparent:true,depthWrite:false,opacity:.87});
   const ballMeshes=[];
@@ -181,18 +214,31 @@ function make3D(host,game,art,trails){
   }
   function draw(){
     const y=chase.position();arrow.visible=y!==null;if(arrow.visible)arrow.position.y=H-y;
-    updateBank();game.flippers.forEach((f,i)=>{const dx=f.side*table.flipperLength*Math.cos(f.angle),dy=table.flipperLength*Math.sin(f.angle);bats[i].position.set(f.x+dx/2,H-f.y-dy/2,2);bats[i].rotation.z=Math.atan2(-dy,dx)-Math.PI/2;});
-    bars.forEach((bar,i)=>{const d=game.deflectors[i];bar.visible=d.active;if(!d.active)return;bar.position.set(d.x,H-d.y,1.5);bar.rotation.z=Math.atan2(-d.dy,d.dx)-Math.PI/2;bar.material.emissive.setRGB(d.flash*2,d.flash*3,d.flash*4);});
-    caps.forEach(({base,cap,label},i)=>{const b=game.bumpers[i],t=b.flash/.16;for(const part of [base,cap,label]){part.visible=b.active;part.position.x=b.x;part.position.y=H-b.y;}cap.material.emissive.setRGB(t*.55,t*.24,0);label.position.z=3.36+t*.7;});
+    updateBank();
+    game.flippers.forEach((f,i)=>{
+      const {body,pin}=bats[i];
+      pin.visible=body.visible=f.active;
+      if(!f.active)return;
+      const dx=f.side*table.flipperLength*Math.cos(f.angle),dy=table.flipperLength*Math.sin(f.angle);
+      pin.position.set(f.x,H-f.y,4.2);
+      body.position.set(f.x+dx/2,H-f.y-dy/2,2);
+      body.rotation.z=Math.atan2(-dy,dx)-Math.PI/2;
+    });
+    bars.forEach((bar,i)=>{const d=game.deflectors[i];bar.visible=d.active;if(!d.active)return;bar.position.set(d.x,H-d.y,1.5);bar.rotation.z=Math.atan2(-d.dy,d.dx)-Math.PI/2;bar.material.color.set(d.power===0?colors.mint:'#9bafff');const t=hasHit(d)?d.flash/.18:0;bar.material.emissive.setRGB(t*.38,t*.88,t);});
+    caps.forEach(({base,cap,label},i)=>{const b=game.bumpers[i],t=hasHit(b)?b.flash/.16:0;for(const part of [base,cap,label]){part.visible=b.active;part.position.x=b.x;part.position.y=H-b.y;}cap.material.emissive.setRGB(t*.55,t*.24,0);label.position.z=3.36+t*.7;});
     const staged=game.nextBall;
     addBallMeshes();
+    const fire=trails.visible();
     for(const {body,sphere,shadow} of ballMeshes){
       sphere.visible=shadow.visible=body.state==='playing'||body===staged;
       if(!sphere.visible)continue;
+      const lit=fire&&body.state==='playing';
+      sphere.material=lit?hotBall:ballMat;
+      shadow.visible=!lit;
       sphere.position.set(body.x,H-body.y,table.ballRadius+.28);
       shadow.position.set(body.x+.65,H-body.y-.85,.12);
     }
-    updateTrails();
+    updateEffects();
     renderer.render(scene,camera);}
   function repaint(design){
     function refresh(material,canvas){material.map.image=canvas;material.map.needsUpdate=true;}
@@ -207,15 +253,21 @@ function makeFlat(host,game,art,trails){
   function project(x,y){const w=host.clientWidth,h=host.clientHeight,s=Math.min(w/W,h/H);return {x:(w-W*s)/2+x*s,y:(h-H*s)/2+y*s};}
   function draw(){const w=host.clientWidth,h=host.clientHeight,scale=Math.min(w/W,h/H),dpr=Math.min(devicePixelRatio,2);if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);}c.setTransform(dpr,0,0,dpr,0,0);c.fillStyle='#0b284b';c.fillRect(0,0,w,h);c.translate((w-W*scale)/2,(h-H*scale)/2);c.scale(scale,scale);c.drawImage(art,0,0,W,H);
     const arrowY=chase.position();if(arrowY!==null)c.drawImage(chase.tile,W-13,arrowY-4,10,8);
-    if(trails.visible())trails.paint(c);
+    if(game.bumpers.some(hasHit)||game.deflectors.some(hasHit))paintHits(c,game);
+    const fire=trails.visible();if(fire)trails.paint(c);
     const bank=game.laneBank;c.save();c.translate(bank.x,bank.y);drawLaneLights(c,bank);
     for(let i=0;i<=bank.labels.length;i++){const x=(i-bank.labels.length/2)*bank.spacing;line(c,x,-bank.halfLength,x,bank.halfLength,colors.mint,1.7);}c.restore();
     for(const r of table.rails)line(c,...r,colors.mint,1.7);
-    for(const d of game.deflectors)if(d.active)line(c,d.x-d.dx,d.y-d.dy,d.x+d.dx,d.y+d.dy,d.flash?'#ffffff':'#a1b6ff',2.7);
-    game.bumpers.forEach((b,i)=>{if(!b.active)return;disc(c,b.x,b.y+.7,b.radius+.6,colors.gold);c.drawImage(labels[i],b.x-b.radius,b.y-b.radius,b.radius*2,b.radius*2);if(b.flash>0)ring(c,b.x,b.y,b.radius+.7,colors.ink,.8);});
-    for(const f of game.flippers){line(c,f.x,f.y,f.x+f.side*table.flipperLength*Math.cos(f.angle),f.y+table.flipperLength*Math.sin(f.angle),colors.gold,2*table.flipperRadius);disc(c,f.x,f.y,1.2,colors.felt);}
+    for(const d of game.deflectors)if(d.active)line(c,d.x-d.dx,d.y-d.dy,d.x+d.dx,d.y+d.dy,hasHit(d)?'#ffffff':d.power===0?colors.mint:'#a1b6ff',2.7);
+    game.bumpers.forEach((b,i)=>{if(!b.active)return;disc(c,b.x,b.y+.7,b.radius+.6,colors.gold);c.drawImage(labels[i],b.x-b.radius,b.y-b.radius,b.radius*2,b.radius*2);if(hasHit(b))ring(c,b.x,b.y,b.radius+.7,colors.ink,.8);});
+    for(const f of game.flippers)if(f.active){line(c,f.x,f.y,f.x+f.side*table.flipperLength*Math.cos(f.angle),f.y+table.flipperLength*Math.sin(f.angle),colors.gold,2*table.flipperRadius);disc(c,f.x,f.y,1.2,colors.felt);}
     const staged=game.nextBall;
-    for(const ball of game.balls){if(ball.state!=='playing'&&ball!==staged)continue;const {x,y}=ball;disc(c,x+.2,y+.25,table.ballRadius*1.2,'#100924');disc(c,x,y,table.ballRadius,'#b3c6c5');disc(c,x-.6,y-.8,.85,'#fffbed');}}
+    for(const ball of game.balls){if(ball.state!=='playing'&&ball!==staged)continue;const {x,y}=ball;
+      const lit=fire&&ball.state==='playing';
+      if(!lit)disc(c,x+.2,y+.25,table.ballRadius*1.2,'#100924');
+      disc(c,x,y,table.ballRadius,lit?'#ffae24':'#b3c6c5');
+      if(lit)disc(c,x-.2,y-.3,table.ballRadius*.84,'#fffaad');
+      disc(c,x-.6,y-.8,.85,'#fffbed');}}
   function repaint(design){art=makeArt(design);labels=game.bumpers.map((b,i)=>capArt(b,design.images['bumper'+(i+1)]));}
   return {draw,project,repaint};
 }

@@ -1,16 +1,40 @@
-// Original one-shots generated in Midom and trimmed in Media Assembly.
+// Gottlieb Bronco (1977), recorded by schafferdavid, CC0, Freesound pack 25508.
+// Each row holds a project alias, gain, and optional playback offset in seconds.
 const samples = {
-  flipper: ['../assets/pinball-flipper.mp3', 0.52],
-  bumper: ['../assets/pinball-bumper.mp3', 0.18],
-  lane: ['../assets/pinball-lane.mp3', 0.63],
-  launch: ['../assets/pinball-launch.mp3', 0.72],
-  drain: ['../assets/pinball-drain.mp3', 0.70]
+  bumper: [
+    ['../assets/Bronco77-Bumper-01.wav', .54, .024],
+    ['../assets/Bronco77-Bumper-02.wav', .53, .018],
+    ['../assets/Bronco77-Bumper-03.wav', .65, .018]
+  ],
+  deflector: [
+    ['../assets/Bronco77-Deflector-01.wav', .50, .015],
+    ['../assets/Bronco77-Deflector-02.wav', .42, .011],
+    ['../assets/Bronco77-Deflector-03.wav', .43, .014]
+  ],
+  flipper: [
+    ['../assets/Bronco77-Flipper-01.wav', .38, .012],
+    ['../assets/Bronco77-Flipper-02.wav', .40, .010],
+    ['../assets/Bronco77-Flipper-03.wav', .42, .012]
+  ],
+  drain: [
+    ['../assets/Bronco77-Drain-01.wav', 1.65, .047],
+    ['../assets/Bronco77-Drain-02.wav', 1.55, .045]
+  ],
+  launch: [['../assets/Bronco77-Plunger.wav', .94, .032]],
+  lane: [['../assets/pinball-lane.mp3', .63]]
 };
-// Frequencies are in Hz. Each note has a start offset, ring time and peak level.
-const bells = {
-  bumper: [[659.25, 0, 0.24, 0.22], [987.77, 0.072, 0.29, 0.17]],
-  deflector: [[1318.51, 0, 0.18, 0.16]]
-};
+
+// Random order without replacement. A new round cannot start with the last hit.
+function makePicker(clips) {
+  let bag = [], previous;
+  return () => {
+    if (!bag.length) bag = clips.slice();
+    const options = bag.length > 1 ? bag.filter(c => c !== previous) : bag;
+    previous = options[Math.floor(Math.random() * options.length)];
+    bag.splice(bag.indexOf(previous), 1);
+    return previous;
+  };
+}
 
 const rolloverBell = [[1046.5, 0, 0.17, 0.19]];
 
@@ -35,17 +59,13 @@ function ringBell(context, output, notes, now = context.currentTime) {
 }
 
 export function createTableSound(button) {
-  const decoded = new Map();
-  let context, master, loading;
-  let enabled = true;
+  const files = Object.values(samples).flat();
+  const bytes = new Map(files.map(([path]) => [path,
+    fetch(new URL(path, import.meta.url)).then(r => r.ok ? r.arrayBuffer() : null).catch(() => null)
+  ]));
+  const banks = new Map(), voices = new Set();
+  let context, master, enabled = true, ready = 0, generation = 0, lastLaunch;
   try { enabled = localStorage.getItem('midom.pinball.muted') !== 'yes'; } catch {}
-  const bytes = Object.entries(samples).map(async ([key, [path]]) => {
-    try {
-      const response = await fetch(new URL(path, import.meta.url));
-      if (response.ok) return [key, await response.arrayBuffer()];
-    } catch {}
-    return [key, null];
-  });
   function label() {
     button.textContent = enabled ? 'Sound on' : 'Sound off';
     button.setAttribute('aria-pressed', String(enabled));
@@ -56,25 +76,73 @@ export function createTableSound(button) {
       if (!context) {
         context = new AudioContext({latencyHint:'interactive'});
         master = context.createGain();
-        master.gain.value = 0.8;
-        master.connect(context.destination);
+        master.gain.value = .8;
+        // Tame coincident peaks without making individual impacts pump.
+        const limiter = context.createDynamicsCompressor();
+        limiter.threshold.value = -5;
+        limiter.knee.value = 4;
+        limiter.ratio.value = 12;
+        limiter.attack.value = .002;
+        limiter.release.value = .10;
+        master.connect(limiter).connect(context.destination);
+        for (const [event, rows] of Object.entries(samples)) {
+          // Each bank becomes playable independently of the other downloads.
+          const bank = {pick:null};
+          banks.set(event, bank);
+          bank.loading = Promise.all(rows.map(async ([path, gain, offset=0], i) => {
+            try {
+              const data = await bytes.get(path);
+              if (!data) return;
+              const buffer = await context.decodeAudioData(data);
+              ready++;
+              return {buffer, gain, offset, number:i+1};
+            } catch { return null; }
+          })).then(results => {
+            const valid = results.filter(Boolean);
+            if (valid.length) bank.pick = makePicker(valid);
+            button.title = ready+' of '+files.length+' game sounds ready';
+          });
+        }
+        bytes.clear();
       }
       if (context.state !== 'running') context.resume().catch(() => {});
-      if (!loading) loading = Promise.all(bytes.map(async entry => {
-        const [key, data] = await entry;
-        if (!data) return;
-        try { decoded.set(key, await context.decodeAudioData(data)); } catch {}
-      })).then(() => { button.title = decoded.size + ' of 5 game sounds ready'; });
     } catch { button.title = 'Audio playback unavailable in this browser'; }
   }
-  function play(event, cue) {
-    if (!enabled || !context || !loading) return;
-    const since = performance.now();
-    const key = event === 'deflector' ? 'lane' : event;
-    const start = () => {
-      const buffer = decoded.get(key);
-      if (!enabled || context.state !== 'running' || (!cue && performance.now()-since > 300)) return;
-      if (bells[event]) ringBell(context, master, bells[event]);
+  function playSample(clip, event, when) {
+    const source = context.createBufferSource();
+    const volume = context.createGain();
+    source.buffer = clip.buffer;
+    const level = volume.gain;
+    level.setValueAtTime(0, when);
+    level.linearRampToValueAtTime(clip.gain, when+.0015);
+    if (event === 'launch') {
+      // The recording includes later rail hits. Let live collisions supply those.
+      if (lastLaunch) {
+        lastLaunch.volume.gain.setTargetAtTime(0,when,.006);
+        lastLaunch.source.stop(when+.026);
+      }
+      lastLaunch = {source, volume};
+      level.setValueAtTime(clip.gain,when+.30);
+      level.linearRampToValueAtTime(0,when+.50);
+    }
+    source.connect(volume).connect(master);
+    voices.add(source);
+    source.onended = () => {
+      voices.delete(source);
+      if (lastLaunch?.source === source) lastLaunch = null;
+      source.disconnect(); volume.disconnect();
+    };
+    source.start(when, clip.offset);
+    if (event === 'launch') source.stop(when+.51);
+  }
+  function play(event, cue, report) {
+    const bank = banks.get(event);
+    if (!enabled) { report?.('Turn on Game sound to listen.'); return; }
+    if (!context || !bank) { report?.('Audio is unavailable.'); return; }
+    const since = performance.now(), token = generation;
+    function start() {
+      if (!enabled || token !== generation || context.state !== 'running') return;
+      if (!cue && !report && event !== 'launch' && performance.now()-since > 300) return;
       const now = context.currentTime;
       const stamp = cue && context.getOutputTimestamp?.();
       const origin = !cue ? now : stamp?.performanceTime > 0
@@ -84,26 +152,27 @@ export function createTableSound(button) {
         if (cue && origin + offset < now - .08) continue;
         const when = Math.max(now, origin + offset);
         if (event === 'lane') ringBell(context, master, rolloverBell, when);
-        if (buffer) playSample(buffer, key, event, when);
+        const clip = bank.pick?.();
+        if (!clip) { report?.('Recording unavailable.'); continue; }
+        playSample(clip, event, when);
+        if (report) {
+          const name = event === 'launch' ? 'Plunger' : event[0].toUpperCase()+event.slice(1);
+          report(name + (samples[event].length > 1 ? ' · Take '+clip.number : ''));
+        }
       }
-    };
-    if (decoded.has(key) && context.state === 'running') start();
-    else Promise.all([loading, context.resume()]).then(start).catch(() => {});
-  }
-  function playSample(buffer, key, event, when) {
-    const source = context.createBufferSource();
-    const gain = context.createGain();
-    source.buffer = buffer;
-    source.playbackRate.value = event === 'deflector' ? 1.7 : 1;
-    gain.gain.value = event === 'deflector' ? 0.16 : samples[key][1];
-    source.connect(gain).connect(master);
-    source.onended = () => { source.disconnect(); gain.disconnect(); };
-    source.start(when);
+    }
+    if (bank.pick && context.state === 'running') start();
+    else Promise.all([bank.loading, context.resume()]).then(start).catch(() => report?.('Audio is unavailable.'));
   }
   button.addEventListener('click', () => {
     enabled = !enabled;
+    generation++;
     if (enabled) unlock();
-    if (master) master.gain.setValueAtTime(enabled ? 0.8 : 0, context.currentTime);
+    else {
+      for (const voice of voices) voice.stop();
+      lastLaunch = null;
+    }
+    if (master) master.gain.setValueAtTime(enabled ? .8 : 0, context.currentTime);
     try { localStorage.setItem('midom.pinball.muted', enabled ? 'no' : 'yes'); } catch {}
     label();
   });
