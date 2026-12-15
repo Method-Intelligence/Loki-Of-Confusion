@@ -136,3 +136,7 @@ body{background:#003360;isolation:isolate;color:#102f55}
 #edit-panel .extra-flips p{margin:7px 0 0;font-size:.86rem;line-height:1.35}
 .field .handle.pivot{background:#30124d;color:#ffe36d;border-color:#ffdc46;box-shadow:0 0 0 2px #381357}
 .field .handle.pivot[aria-pressed=true]{background:#ffdf59;color:#30124d;border:2px solid white;box-shadow:0 0 0 3px #501691}
+
+#bumper-rails{display:flex;gap:6px;margin-top:9px;padding-top:9px;border-top:1px solid #cfdef1;flex-wrap:wrap}
+#bumper-rails button{flex:1 1 85px;min-height:34px;padding:4px;color:#342355;background:#f1edff;border:1px solid #bba8db;font-size:.85rem;white-space:nowrap}
+#bumper-rails button:hover,#bumper-rails button:focus-visible{background:#43196b;color:white;border-color:#43196b}

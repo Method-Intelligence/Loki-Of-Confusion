@@ -11,7 +11,7 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
   const levels=[...powerPanel.querySelectorAll('[data-power]')];
   const strength=['Passive rail','Light kick','Medium kick','Strong kick'];
   const pieces = [
-    ...game.bumpers.map((body,i) => ({body,label:'Bumper '+(i+1),tag:'B'+(i+1),radius:body.radius,z:3.4})),
+    ...game.bumpers.map((body,i) => ({body,bumper:true,label:'Bumper '+(i+1),tag:'B'+(i+1),radius:body.radius,z:3.4})),
     ...game.deflectors.map((body,i) => ({body,label:'Deflector '+(i+1),tag:'D'+(i+1),originalDx:body.dx,originalDy:body.dy,radius:Math.hypot(body.dx,body.dy)+1.35,z:1.5})),
     {body:game.laneBank,label:'Rollover bank',tag:'ABC',radius:game.laneBank.halfLength+.85,z:1},
     ...game.extras.map((body,i)=>({body,pivot:true,label:'Extra '+(i?'right':'left')+' flipper',
@@ -105,6 +105,16 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
       return nearby.every(rail=>distanceToRail(q,rail)>=clearance)&&others.every(o=>flipperClearance(q,o)>=reach+r+.15);
     });
   }
+  // The cap can sit beside the wall, including the joint with the angled
+  // return. Keep the ball passage along the top arch and into the chute.
+  const bumperRange=r=>[Math.ceil(3+railRadius+r),Math.floor(table.width-13-railRadius-r)];
+  function clearOfRails(center,r,bumper,gap){
+    return table.rails.every(rail=>{
+      const [x1,y1,x2,y2]=rail;
+      const sideMount=bumper && (x1===x2 || Math.min(x1,x2)===3 || Math.min(y1,y2)>=103);
+      return distanceToRail(center,rail)>=r+railRadius+(sideMount?0:gap);
+    });
+  }
   const deflectorBottom=Math.min(...table.flippers.map(f=>f.y))-2*table.ballRadius;
   function fits(i,p,layout) {
     if(p?.active===false)return true;
@@ -112,11 +122,12 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
     if(!Number.isFinite(p?.x)||!Number.isFinite(p?.y))return false;
     if(pieces[i].pivot)return fitsPivot(i,p,layout);
     const isBar=pieces[i].originalDx!==undefined;
-    const bottom=isBar?deflectorBottom:104;
+    const bumper=pieces[i].bumper, bottom=isBar?deflectorBottom:104;
+    const right=bumper?table.width-13-railRadius:table.width-16;
     return centers(i,p).every(center=>{
-      if(center.x-r<4||center.x+r>table.width-16||center.y-r<6||center.y+r>bottom)return false;
+      if(center.x-r<4||center.x+r>right||center.y-r<6||center.y+r>bottom)return false;
       if(isBar && table.flippers.some(f=>flipperClearance(center,f)<r+table.flipperRadius+gap))return false;
-      if(table.rails.some(rail=>distanceToRail(center,rail)<r+.85+gap))return false;
+      if(!clearOfRails(center,r,bumper,gap))return false;
       if((priorPhase==='playing'||priorPhase==='paused')&&game.balls.some(b=>b.state==='playing' && Math.hypot(center.x-b.x,center.y-b.y)<r+table.ballRadius+1))return false;
       return layout.every((other,j)=>{
         if(i===j||other.active===false)return true;
@@ -185,6 +196,7 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
   }
   function select(i,notice='') {
     selected=i;const {label,body}=pieces[i];
+    el('bumper-rails').hidden=!pieces[i].bumper;
     powerPanel.hidden=body===game.laneBank||pieces[i].pivot;
     if(!powerPanel.hidden){
       const bar=body.dx!==undefined;
@@ -213,8 +225,31 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
     if(game.phase!=='editing' || piece.originalDx===undefined)return;
     setTilt(piece,angle.value);select(selected,'Angle updated.');updateSource();
   });
+  // Search the chosen side in both directions, using the same clearance
+  // checks for pointer placement, rail buttons, restore and saved layouts.
+  function openOnRail(i,x,y,layout){
+    const r=pieces[i].radius;
+    const [left]=bumperRange(r);
+    const low=x===left?24:35,high=Math.floor(104-r);
+    const start=Math.max(low,Math.min(high,Math.round(y)));
+    for(let d=0;d<=high-low;d++){
+      const above={x,y:start-d},below={x,y:start+d};
+      if(above.y>=low&&fits(i,above,layout))return above;
+      if(d&&below.y<=high&&fits(i,below,layout))return below;
+    }
+  }
+  for(const [side,id] of ['bumper-left','bumper-right'].entries())el(id).addEventListener('click',()=>{
+    const i=selected,p=pieces[i];
+    if(game.phase!=='editing'||!p.bumper||!p.body.active)return;
+    const x=bumperRange(p.radius)[side],y=p.body.y;
+    const spot=openOnRail(i,x,y,positions());
+    handles[i].focus({preventScroll:true});
+    if(!spot){select(i,'No clear space along that rail. Move a nearby piece first.');return;}
+    move(i,spot.x,spot.y);
+    select(i,spot.y===y?'At the side rail.':'Moved to the nearest opening on this rail.');
+  });
   // A fast drag can pass straight over the last legal pixel. Try nearby grid
-  // points in distance order so the pivot follows the rail instead of freezing.
+  // points in distance order so handles follow the rail instead of freezing.
   const offsets=[];
   for(let x=-6;x<=6;x++)for(let y=-6;y<=6;y++)if(x*x+y*y<=36)offsets.push({x,y});
   offsets.sort((a,b)=>a.x*a.x+a.y*a.y-b.x*b.x-b.y*b.y);
@@ -222,7 +257,7 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
     const piece=pieces[i], body=piece.body, layout=positions();
     const target={x:Math.round(x),y:Math.round(y)};
     let point;
-    if(!piece.pivot){
+    if(!piece.pivot&&!piece.bumper){
       if(fits(i,target,layout))point=target;
     }else if(keyboard){
       const dx=target.x-body.x,dy=target.y-body.y;
@@ -231,15 +266,24 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
         if(fits(i,p,layout)){point=p;break;}
       }
     }else{
-      const [lo,hi]=pivotRange(body.side);
+      const [lo,hi]=piece.bumper?bumperRange(piece.radius):pivotRange(body.side);
       const cx=Math.max(lo,Math.min(hi,target.x));
-      const cy=Math.max(18,Math.min(123,target.y));
-      for(const d of offsets){
+      const cy=piece.bumper?Math.max(6+piece.radius,Math.min(104-piece.radius,target.y)):Math.max(18,Math.min(123,target.y));
+      if(piece.bumper&&(cx===lo||cx===hi))point=openOnRail(i,cx,cy,layout);
+      if(!point)for(const d of offsets){
         const p={x:cx+d.x,y:cy+d.y};
         if(fits(i,p,layout)){point=p;break;}
       }
+      if(!point&&piece.bumper&&Math.min(cx-lo,hi-cx)<=piece.radius){
+        point=openOnRail(i,cx-lo<hi-cx?lo:hi,cy,layout);
+      }
     }
     if(!point){
+      if(piece.bumper){
+        const [lo,hi]=bumperRange(piece.radius);
+        const edge=(body.x===lo&&target.x<lo)||(body.x===hi&&target.x>hi);
+        select(i,edge?'At the side rail.':'Blocked. Tap a clear spot or choose a rail.');return;
+      }
       if(!piece.pivot){select(i,'Leave room for the ball and nearby pieces.');return;}
       const [lo,hi]=pivotRange(body.side);
       const atWall=(target.x<lo&&body.x===lo)||(target.x>hi&&body.x===hi);
@@ -248,10 +292,10 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
     Object.assign(body,point);align();updateSource();
     select(i,point.x===target.x&&point.y===target.y?'':'Nearest clear position.');
   }
-  // A selected flipper can jump across obstacles directly to a clear spot.
+  // A selected flipper or bumper can jump across obstacles directly to a clear spot.
   host.addEventListener('click',e=>{
     const p=pieces[selected];
-    if(game.phase!=='editing'||drag||!p.pivot||!p.body.active||e.target.closest('button'))return;
+    if(game.phase!=='editing'||drag||(!p.pivot&&!p.bumper)||!p.body.active||e.target.closest('button'))return;
     const box=host.getBoundingClientRect(),o=view.project(0,0,p.z),u=view.project(1,1,p.z);
     handles[selected].focus({preventScroll:true});
     move(selected,(e.clientX-box.left-o.x)/(u.x-o.x),(e.clientY-box.top-o.y)/(u.y-o.y));
