@@ -66,17 +66,81 @@ export function createTableSound(button) {
   const banks = new Map(), voices = new Set();
   let context, master, enabled = true, ready = 0, generation = 0, lastLaunch;
   try { enabled = localStorage.getItem('midom.pinball.muted') !== 'yes'; } catch {}
+  // The song and the effects share a clock and limiter but have separate gains.
+  // A long-lived loop stays out of the short effects voice pool.
+  const music=document.getElementById('game-music'),mix=document.getElementById('music-mix');
+  const level=document.getElementById('music-level'),pct=document.getElementById('music-pct');
+  const state=document.getElementById('song-state');
+  let musicOn=false,phase='ready',musicBus,track,loop,loading=false,offset=0,started=0;
+  function musicLabel(){
+    music.textContent=musicOn?'Music on':'Music off';
+    music.setAttribute('aria-pressed',String(musicOn));
+    mix.hidden=!musicOn&&!state.dataset.error;
+    level.parentElement.hidden=!musicOn;
+    const text=state.dataset.error || (loading?'Loading…':loop?'Looping':phase==='paused'||phase==='editing'?'Paused':'On launch');
+    if(state.textContent!==text)state.textContent=text;
+  }
+  function setVolume(){
+    pct.value=level.value+'%';
+    level.setAttribute('aria-valuetext',level.value+' percent');
+    if(musicBus)musicBus.gain.setTargetAtTime(level.valueAsNumber/100,context.currentTime,.016);
+  }
+  function stopLoop(){
+    if(!loop)return;
+    offset=(offset+context.currentTime-started)%track.duration;
+    loop.stop();loop.disconnect();loop=null;
+  }
+  function unavailable(){
+    musicOn=false;loading=false;stopLoop();state.dataset.error='Unavailable · retry';musicLabel();
+  }
+  function syncMusic(){
+    const playing=musicOn&&phase==='playing'&&!document.hidden;
+    if(!playing)stopLoop();
+    if(phase==='over')offset=0;
+    if(playing&&track&&!loop){
+      if(context.state!=='running')context.resume().catch(unavailable);
+      loop=context.createBufferSource();loop.buffer=track;loop.loop=true;
+      loop.connect(musicBus);started=context.currentTime;loop.start(started,offset);
+    }
+    musicLabel();
+  }
+  function setPhase(next){
+    if(phase===next)return;
+    phase=next;syncMusic();
+  }
+  async function loadTrack(){
+    if(loading||track)return;
+    loading=true;musicLabel();
+    try{
+      const response=await fetch(new URL('../assets/prettyjohn1-funky-funky-music_33sec-599191.mp3',import.meta.url));
+      if(!response.ok)throw Error('Music unavailable');
+      track=await context.decodeAudioData(await response.arrayBuffer());
+      loading=false;syncMusic();
+    }catch{if(musicOn)unavailable();else loading=false;}
+  }
+  level.addEventListener('input',setVolume);
+  music.addEventListener('click',()=>{
+    delete state.dataset.error;
+    musicOn=!musicOn;
+    if(musicOn){
+      unlock();
+      if(!musicBus){unavailable();return;}
+      loadTrack();
+    }
+    syncMusic();
+  });
+  setVolume();musicLabel();
   function label() {
-    button.textContent = enabled ? 'Sound on' : 'Sound off';
+    button.textContent = enabled ? 'Effects on' : 'Effects off';
     button.setAttribute('aria-pressed', String(enabled));
   }
   function unlock() {
-    if (!enabled) return;
+    if (!enabled && !musicOn) return;
     try {
       if (!context) {
         context = new AudioContext({latencyHint:'interactive'});
         master = context.createGain();
-        master.gain.value = .8;
+        master.gain.value = enabled ? .8 : 0;
         // Tame coincident peaks without making individual impacts pump.
         const limiter = context.createDynamicsCompressor();
         limiter.threshold.value = -5;
@@ -85,6 +149,9 @@ export function createTableSound(button) {
         limiter.attack.value = .002;
         limiter.release.value = .10;
         master.connect(limiter).connect(context.destination);
+        musicBus=context.createGain();
+        musicBus.gain.value=level.valueAsNumber/100;
+        musicBus.connect(limiter);
         for (const [event, rows] of Object.entries(samples)) {
           // Each bank becomes playable independently of the other downloads.
           const bank = {pick:null};
@@ -137,7 +204,7 @@ export function createTableSound(button) {
   }
   function play(event, cue, report) {
     const bank = banks.get(event);
-    if (!enabled) { report?.('Turn on Game sound to listen.'); return; }
+    if (!enabled) { report?.('Turn on Effects to listen.'); return; }
     if (!context || !bank) { report?.('Audio is unavailable.'); return; }
     const since = performance.now(), token = generation;
     function start() {
@@ -177,5 +244,5 @@ export function createTableSound(button) {
     label();
   });
   label();
-  return {unlock, play};
+  return {unlock, play, setPhase};
 }

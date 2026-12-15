@@ -12,7 +12,7 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
   const strength=['Passive rail','Light kick','Medium kick','Strong kick'];
   const pieces = [
     ...game.bumpers.map((body,i) => ({body,bumper:true,label:'Bumper '+(i+1),tag:'B'+(i+1),radius:body.radius,z:3.4})),
-    ...game.deflectors.map((body,i) => ({body,label:'Deflector '+(i+1),tag:'D'+(i+1),originalDx:body.dx,originalDy:body.dy,radius:Math.hypot(body.dx,body.dy)+1.35,z:1.5})),
+    ...game.deflectors.map((body,i) => ({body,bar:true,label:'Deflector '+(i+1),tag:'D'+(i+1),originalDx:body.dx,originalDy:body.dy,radius:Math.hypot(body.dx,body.dy)+1.35,z:1.5})),
     {body:game.laneBank,label:'Rollover bank',tag:'ABC',radius:game.laneBank.halfLength+.85,z:1},
     ...game.extras.map((body,i)=>({body,pivot:true,label:'Extra '+(i?'right':'left')+' flipper',
       tag:i?'R':'L',control:el(i?'extra-right':'extra-left'),radius:table.flipperRadius,z:4.2}))
@@ -27,8 +27,8 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
   const storageKey='slots-v3:'+previousKey+':'+JSON.stringify(table.extraFlippers);
   let selected=0, before, priorPhase, priorMessage, drag;
   const handles=[];
-  function setTilt(piece, tilt='original') {
-    const {body,originalDx,originalDy}=piece;
+  function barVector(piece, tilt='original') {
+    const {originalDx,originalDy}=piece;
     const length=Math.hypot(originalDx,originalDy);
     let dx=originalDx, dy=originalDy;
     if(tilt==='vertical'){dx=0;dy=length;}
@@ -37,7 +37,10 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
       if(!dx || !dy){dx=length*4/Math.hypot(4,5);dy=length*5/Math.hypot(4,5);}
       if(tilt==='right')dy=-dy;
     }
-    Object.assign(body,{dx,dy,tilt});
+    return {dx,dy,tilt};
+  }
+  function setTilt(piece,tilt){
+    Object.assign(piece.body,barVector(piece,tilt));
   }
   function placeAll(layout) {
     layout.forEach((p,i)=>{
@@ -107,7 +110,34 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
   }
   // The cap can sit beside the wall, including the joint with the angled
   // return. Keep the ball passage along the top arch and into the chute.
-  const bumperRange=r=>[Math.ceil(3+railRadius+r),Math.floor(table.width-13-railRadius-r)];
+  // Use the same end caps as the physics engine. A vertical bar has no
+  // horizontal arm, while an angled one needs space for its outer tip.
+  const barRadius=1.35;
+  function railRange(piece){
+    const halfWidth=piece.bumper?piece.radius:Math.abs(piece.body.dx)+barRadius;
+    return [Math.ceil(3+railRadius+halfWidth),Math.floor(table.width-13-railRadius-halfWidth)];
+  }
+  function clearBar(p,piece,gap){
+    // Saved positions may have a different angle from the current preview.
+    const {dx,dy}=p.tilt===undefined?piece.body:barVector(piece,p.tilt);
+    const a={x:p.x-dx,y:p.y-dy},b={x:p.x+dx,y:p.y+dy};
+    if(Math.min(a.x,b.x)-barRadius<3+railRadius||Math.max(a.x,b.x)+barRadius>table.width-13-railRadius)return false;
+    const axis=[a.x,a.y,b.x,b.y];
+    for(const rail of table.rails){
+      const [x,y,X,Y]=rail;
+      const side=x===X||Math.min(x,X)===3;
+      const clearance=barRadius+railRadius+(side?0:gap);
+      if(distanceToRail(p,rail)>=piece.radius+railRadius+(side?0:gap))continue;
+      if(distanceToRail(a,rail)<clearance||distanceToRail(b,rail)<clearance||
+         distanceToRail({x,y},axis)<clearance||distanceToRail({x:X,y:Y},axis)<clearance)return false;
+      // Crossing segments can have all four endpoints clear.
+      const s=(X-x)*(a.y-y)-(Y-y)*(a.x-x), t=(X-x)*(b.y-y)-(Y-y)*(b.x-x);
+      const u=dx*(y-a.y)-dy*(x-a.x), v=dx*(Y-a.y)-dy*(X-a.x);
+      if(s*t<0&&u*v<0)return false;
+    }
+    return true;
+  }
+
   function clearOfRails(center,r,bumper,gap){
     return table.rails.every(rail=>{
       const [x1,y1,x2,y2]=rail;
@@ -121,13 +151,15 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
     const r=pieces[i].radius,gap=2*table.ballRadius;
     if(!Number.isFinite(p?.x)||!Number.isFinite(p?.y))return false;
     if(pieces[i].pivot)return fitsPivot(i,p,layout);
-    const isBar=pieces[i].originalDx!==undefined;
+    const isBar=pieces[i].bar;
+    if(isBar&&!clearBar(p,pieces[i],gap))return false;
     const bumper=pieces[i].bumper, bottom=isBar?deflectorBottom:104;
     const right=bumper?table.width-13-railRadius:table.width-16;
     return centers(i,p).every(center=>{
-      if(center.x-r<4||center.x+r>right||center.y-r<6||center.y+r>bottom)return false;
+      if(!isBar&&(center.x-r<4||center.x+r>right))return false;
+      if(center.y-r<6||center.y+r>bottom)return false;
       if(isBar && table.flippers.some(f=>flipperClearance(center,f)<r+table.flipperRadius+gap))return false;
-      if(!clearOfRails(center,r,bumper,gap))return false;
+      if(!isBar&&!clearOfRails(center,r,bumper,gap))return false;
       if((priorPhase==='playing'||priorPhase==='paused')&&game.balls.some(b=>b.state==='playing' && Math.hypot(center.x-b.x,center.y-b.y)<r+table.ballRadius+1))return false;
       return layout.every((other,j)=>{
         if(i===j||other.active===false)return true;
@@ -196,7 +228,6 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
   }
   function select(i,notice='') {
     selected=i;const {label,body}=pieces[i];
-    el('bumper-rails').hidden=!pieces[i].bumper;
     powerPanel.hidden=body===game.laneBank||pieces[i].pivot;
     if(!powerPanel.hidden){
       const bar=body.dx!==undefined;
@@ -223,14 +254,27 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
   angle.addEventListener('change',()=>{
     const piece=pieces[selected];
     if(game.phase!=='editing' || piece.originalDx===undefined)return;
-    setTilt(piece,angle.value);select(selected,'Angle updated.');updateSource();
+    const i=selected,body=piece.body,old=body.tilt??'original';
+    const side=railRange(piece).indexOf(body.x);
+    setTilt(piece,angle.value);
+    const layout=positions();
+    let spot;
+    if(side>=0)spot=openOnRail(i,railRange(piece)[side],body.y,layout);
+    if(!spot){
+      for(const d of offsets){
+        const p={x:body.x+d.x,y:body.y+d.y};
+        if(fits(i,p,layout)){spot=p;break;}
+      }
+    }
+    if(!spot){setTilt(piece,old);select(i,'Move the deflector to make room for this angle.');return;}
+    Object.assign(body,spot);align();select(i,'Angle updated.');updateSource();
   });
   // Search the chosen side in both directions, using the same clearance
   // checks for pointer placement, rail buttons, restore and saved layouts.
   function openOnRail(i,x,y,layout){
     const r=pieces[i].radius;
-    const [left]=bumperRange(r);
-    const low=x===left?24:35,high=Math.floor(104-r);
+    const [left]=railRange(pieces[i]);
+    const low=x===left?24:35,high=Math.floor((pieces[i].bar?deflectorBottom:104)-r);
     const start=Math.max(low,Math.min(high,Math.round(y)));
     for(let d=0;d<=high-low;d++){
       const above={x,y:start-d},below={x,y:start+d};
@@ -238,10 +282,10 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
       if(d&&below.y<=high&&fits(i,below,layout))return below;
     }
   }
-  for(const [side,id] of ['bumper-left','bumper-right'].entries())el(id).addEventListener('click',()=>{
+  for(const [side,id] of ['piece-left','piece-right'].entries())el(id).addEventListener('click',()=>{
     const i=selected,p=pieces[i];
-    if(game.phase!=='editing'||!p.bumper||!p.body.active)return;
-    const x=bumperRange(p.radius)[side],y=p.body.y;
+    if(game.phase!=='editing'||(!p.bumper&&!p.bar)||!p.body.active)return;
+    const x=railRange(p)[side],y=p.body.y;
     const spot=openOnRail(i,x,y,positions());
     handles[i].focus({preventScroll:true});
     if(!spot){select(i,'No clear space along that rail. Move a nearby piece first.');return;}
@@ -257,7 +301,8 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
     const piece=pieces[i], body=piece.body, layout=positions();
     const target={x:Math.round(x),y:Math.round(y)};
     let point;
-    if(!piece.pivot&&!piece.bumper){
+    const hardware=piece.bumper||piece.bar;
+    if(!piece.pivot&&!hardware){
       if(fits(i,target,layout))point=target;
     }else if(keyboard){
       const dx=target.x-body.x,dy=target.y-body.y;
@@ -266,21 +311,22 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
         if(fits(i,p,layout)){point=p;break;}
       }
     }else{
-      const [lo,hi]=piece.bumper?bumperRange(piece.radius):pivotRange(body.side);
+      const [lo,hi]=hardware?railRange(piece):pivotRange(body.side);
       const cx=Math.max(lo,Math.min(hi,target.x));
-      const cy=piece.bumper?Math.max(6+piece.radius,Math.min(104-piece.radius,target.y)):Math.max(18,Math.min(123,target.y));
-      if(piece.bumper&&(cx===lo||cx===hi))point=openOnRail(i,cx,cy,layout);
+      const bottom=piece.bar?deflectorBottom:104;
+      const cy=hardware?Math.max(Math.ceil(6+piece.radius),Math.min(Math.floor(bottom-piece.radius),target.y)):Math.max(18,Math.min(123,target.y));
+      if(hardware&&(cx===lo||cx===hi)&&!fits(i,{x:cx,y:cy},layout))point=openOnRail(i,cx,cy,layout);
       if(!point)for(const d of offsets){
         const p={x:cx+d.x,y:cy+d.y};
         if(fits(i,p,layout)){point=p;break;}
       }
-      if(!point&&piece.bumper&&Math.min(cx-lo,hi-cx)<=piece.radius){
+      if(!point&&hardware&&Math.min(cx-lo,hi-cx)<=piece.radius){
         point=openOnRail(i,cx-lo<hi-cx?lo:hi,cy,layout);
       }
     }
     if(!point){
-      if(piece.bumper){
-        const [lo,hi]=bumperRange(piece.radius);
+      if(hardware){
+        const [lo,hi]=railRange(piece);
         const edge=(body.x===lo&&target.x<lo)||(body.x===hi&&target.x>hi);
         select(i,edge?'At the side rail.':'Blocked. Tap a clear spot or choose a rail.');return;
       }
@@ -292,10 +338,10 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
     Object.assign(body,point);align();updateSource();
     select(i,point.x===target.x&&point.y===target.y?'':'Nearest clear position.');
   }
-  // A selected flipper or bumper can jump across obstacles directly to a clear spot.
+  // A selected flipper, bumper or deflector can jump across obstacles directly to a clear spot.
   host.addEventListener('click',e=>{
     const p=pieces[selected];
-    if(game.phase!=='editing'||drag||(!p.pivot&&!p.bumper)||!p.body.active||e.target.closest('button'))return;
+    if(game.phase!=='editing'||drag||(!p.pivot&&!p.bumper&&!p.bar)||!p.body.active||e.target.closest('button'))return;
     const box=host.getBoundingClientRect(),o=view.project(0,0,p.z),u=view.project(1,1,p.z);
     handles[selected].focus({preventScroll:true});
     move(selected,(e.clientX-box.left-o.x)/(u.x-o.x),(e.clientY-box.top-o.y)/(u.y-o.y));
@@ -324,7 +370,8 @@ export function createLayoutEditor(host, game, view, releaseFlippers, syncContro
       return spots.sort((a,b)=>d(a)-d(b)).find(p=>fits(index,p,layout));
     }
     let best=null,distance=Infinity;
-    for(let y=12;y<=(body.dx===undefined?99:deflectorBottom);y+=2)for(let x=10;x<=table.width-20;x+=2){
+    const [lo,hi]=railRange(pieces[index]);
+    for(let y=12;y<=(body.dx===undefined?99:deflectorBottom);y+=2)for(let x=lo;x<=hi;x+=2){
       const d=(x-body.x)**2+(y-body.y)**2;
       if(d<distance&&fits(index,{x,y},layout)){best={x,y};distance=d;}
     }

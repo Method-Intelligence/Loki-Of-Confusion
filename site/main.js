@@ -65,6 +65,8 @@ gravity.addEventListener('input',()=>chooseGravity(gravity.valueAsNumber));
 resetGravity.addEventListener('click',()=>{chooseGravity(100);gravity.focus({preventScroll:true});});
 function sync(){
   syncGravity();
+  byId('table-audio').hidden=game.phase==='editing';
+  sound.setPhase(game.phase);
 
   byId('score').textContent=String(game.score).padStart(6,'0');
   byId('ball-count').textContent=game.inPlay;
@@ -101,7 +103,7 @@ buttons.forEach((button,i)=>{
 const {keys,dialog:keyDialog}=setupFlipperKeys(game,field,release,focusTable);
 window.addEventListener('keydown',e=>{
   if(keyDialog.open || game.phase==='editing' || e.defaultPrevented)return;
-  if((e.target===power || e.target===gravity) && e.code==='Space' && !e.ctrlKey && !e.metaKey && !e.altKey){
+  if((e.target===power || e.target===gravity || e.target===byId('music-level')) && e.code==='Space' && !e.ctrlKey && !e.metaKey && !e.altKey){
     e.preventDefault();if(!e.repeat)fire();return;
   }
   if(e.ctrlKey||e.altKey||e.metaKey||e.target.closest('summary,a,input,textarea,select,[contenteditable]')||e.target.closest('#workshop,#art-studio'))return;
