@@ -25,20 +25,47 @@ export function createGame(notify) {
     {x:18,y:27,dx:4,dy:5}, {x:91,y:25,dx:4,dy:-5}
   ],2);
   const laneBank = {...table.laneBank, labels:['A','B','C'], lit:[false,false,false]};
+  // Ready balls are spendable. At nine, commit exactly that batch to the shooter.
+  const salvo = [];
+  const shotPowers = [100, 78, 94, 70, 99, 82, 92, 75, 100];
+  const interval = 0.125;
+  let nextShot = 0, serial = 0;
   const game = {laneBank, balls, flippers, bumpers, deflectors, phase:'ready', score:0, launch, advance, pause,
-    get nextBall() { return balls.find(b => b.state === 'ready'); },
+    get nextBall() { return salvo[0] || balls.find(b => b.state === 'ready'); },
+    get reserve() { return balls.reduce((n,b)=>n + (b.state==='ready' ? 1 : 0),0); },
+    get queued() { return salvo.length; },
     get inPlay() { return balls.filter(b => b.state === 'playing').length; }
   };
   let remainder = 0;
   let clock = 0;
+  function commitNine() {
+    if (game.reserve < 9) return;
+    if (!salvo.length) nextShot = clock + interval;
+    for (const b of balls) {
+      if (b.state==='ready') { b.state='queued'; salvo.push(b); }
+    }
+  }
+  function awardBall() {
+    // Reuse drained bodies, growing the pool only while all slots are occupied.
+    const i = balls.findIndex(b=>b.state==='out');
+    if (i<0) balls.push(newBall(balls.length));
+    else Object.assign(balls[i], newBall(i));
+    commitNine();
+  }
   function launch(power = 60) {
-    if (game.phase === 'paused' || game.phase === 'editing') return;
+    if (game.phase === 'paused' || game.phase === 'editing' || salvo.length) return;
     if (game.phase === 'over') {
-      balls.forEach((b,i) => Object.assign(b,newBall(i)));
+      balls.forEach((b,i) => {
+        Object.assign(b,newBall(i));
+        if (i>=table.balls) b.state='out';
+      });
+      nextShot=0;
       game.score=0; laneBank.lit.fill(false); remainder=0;
     }
-    const b = game.nextBall;
-    if (!b) return;
+    if (game.nextBall) shoot(game.nextBall,power,false);
+  }
+  function shoot(b,power,automatic) {
+    b.launchId=++serial;
     // Even two presses in the same physics tick must launch distinct spheres.
     const spacing=2*table.ballRadius+.05;
     while (balls.some(other => other.state==='playing' && Math.hypot(b.x-other.x,b.y-other.y)<spacing)) b.y-=spacing;
@@ -46,7 +73,8 @@ export function createGame(notify) {
     const soft=table.softLaunchSpeed ?? table.launchSpeed*.8;
     b.vy=-(soft+(table.launchSpeed-soft)*fraction);
     b.vx=0; b.state='playing'; game.phase='playing';
-    notify(game.inPlay>1 ? 'Multiball! '+game.inPlay+' balls in play.' : 'Ball '+b.id+' in play.', 'launch');
+    const status = game.inPlay>1 ? 'Multiball! '+game.inPlay+' balls in play.' : 'Ball in play.';
+    notify(automatic ? 'Chaos! '+status : status, 'launch');
   }
   function pause() {
     if (game.phase==='playing') { game.phase='paused'; notify('Paused. Resume when ready.'); }
@@ -55,6 +83,7 @@ export function createGame(notify) {
   function drain(ball) {
     ball.state='out';
     const count=game.inPlay;
+    if (!count && salvo.length) {notify('Chaos! Next shot incoming.','drain');return;}
     if (count) {notify('Ball drained. '+count+(count===1?' ball remains.':' balls remain.'),'drain');return;}
     laneBank.lit.fill(false);
     game.phase=game.nextBall?'ready':'over';
@@ -63,8 +92,9 @@ export function createGame(notify) {
   function returnToLauncher(ball) {
     ball.state='ready'; ball.laneLocked=false;ball.lastHits.clear();
     Object.assign(ball,{x:table.width-8,y:137,vx:0,vy:0});
-    game.phase=game.inPlay?'playing':'ready';
-    notify('Ball back in the launch lane. Ready to fire again.');
+    commitNine();
+    game.phase=(game.inPlay||salvo.length)?'playing':'ready';
+    notify(salvo.length?'Chaos! Automatic launch.':'Ball back in the launch lane. Ready to fire again.');
   }
   function registerHit(ball, piece, cooldown) {
     if (clock < (ball.lastHits.get(piece) ?? 0)) return false;
@@ -110,9 +140,9 @@ export function createGame(notify) {
     const stage = bank.lit.filter(Boolean).length;
     const complete = firstVisit && stage === bank.labels.length;
     game.score += bank.points + (complete ? bank.bonus : 0);
-    if (complete) bank.lit.fill(false);
+    if (complete) { bank.lit.fill(false); awardBall(); }
     const message = 'Lane '+bank.labels[i]+' +'+bank.points+'.';
-    notify(message + (complete ? ' All lanes lit! +'+bank.bonus+' bonus. New series.' : ''),
+    notify(message + (complete ? ' A-B-C! +'+bank.bonus+' and an extra ball!'+(salvo.length?' CHAOS!':'') : ''),
       firstVisit ? 'lane' : null, stage, i);
   }
   function step(dt) {
@@ -125,6 +155,12 @@ export function createGame(notify) {
     for (const d of deflectors) d.flash=Math.max(0,d.flash-dt);
     if (game.phase!=='playing') return;
     clock+=dt;
+    // Use simulation time so neither pause nor layout editing spends a shot.
+    if (salvo.length && clock+1e-9>=nextShot) {
+      const power=shotPowers[(9-(salvo.length%9))%9];
+      nextShot+=interval;
+      shoot(salvo.shift(),power,true);
+    }
     for (const ball of balls) if (ball.state==='playing') moveBall(ball,dt);
     for (let i=0;i<balls.length;i++) {
       if (balls[i].state!=='playing') continue;
@@ -170,10 +206,15 @@ export function createGame(notify) {
     if (ball.y>154) drain(ball);
     else if (ball.x>table.width-12 && ball.y>139 && ball.vy>0) returnToLauncher(ball);
   }
-  function advance(elapsed) {
+  function advance(elapsed, sampleMotion) {
     if (game.phase==='paused' || game.phase==='editing') return;
     remainder+=Math.min(elapsed,0.06);
-    while (remainder>=stepTime) {step(stepTime); remainder-=stepTime;}
+    while (remainder>=stepTime) {
+      const moving = game.phase==='playing';
+      step(stepTime);
+      if(moving && sampleMotion) sampleMotion(stepTime);
+      remainder-=stepTime;
+    }
   }
   return game;
 }

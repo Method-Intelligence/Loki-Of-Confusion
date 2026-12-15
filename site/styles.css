@@ -57,3 +57,17 @@ body{background:#003360;isolation:isolate;color:#102f55}
   .buttons button{min-height:36px}
   .launch-power{padding-block:0}
 }
+
+/* Reserve and automatic launch feedback */
+.meters div {min-width:0;white-space:nowrap}
+.meters small {font-size:clamp(7px,2.5cqw,11px);letter-spacing:.045em}
+#reserve-count {color:#b6ff64}
+#reserve-count.full {color:#ff79d1;text-shadow:0 0 8px #fc36ac}
+.launch-power {grid-template-columns:auto 1fr auto;align-items:center}
+#reward {text-align:center;font-size:clamp(11px,3.6cqw,16px);color:#bcff48;letter-spacing:.05em;line-height:1}
+.buttons #launch.chaos {background:#ff4fb4;color:#1b062e;opacity:1}
+@container (max-width:315px){
+  .meters {padding-inline:2%;gap:2px}
+  #edit-table {font-size:10px;padding-inline:4px}
+  .meters b {font-size:4.5cqw}
+}

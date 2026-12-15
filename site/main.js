@@ -14,9 +14,17 @@ for (const button of document.querySelectorAll('[data-preview-hit]')) {
   button.addEventListener('click', () => { sound.unlock(); sound.play(button.dataset.previewHit); });
 }
 const lights = createRolloverLights();
+let rewardTimer;
+const reward=byId('reward');
+function showReward(text) {
+  clearTimeout(rewardTimer);
+  reward.textContent=text;
+  rewardTimer=setTimeout(()=>{reward.textContent='';},1900);
+}
 const game = createGame((message, effect, stage, lane) => {
   byId('message').textContent = message;
   if (effect === 'lane') {
+    if (stage===game.laneBank.labels.length) showReward(game.queued?'CHAOS ×9':'+1 BALL');
     const cue = lights.collect(game.laneBank, stage, lane, performance.now()/1000);
     sound.play(effect, cue);
   } else if (effect) sound.play(effect);
@@ -28,10 +36,14 @@ byId('lane-bonus').textContent=game.laneBank.bonus;
 function sync(){
 
   byId('score').textContent=String(game.score).padStart(6,'0');
-  byId('ball-count').textContent=game.inPlay+' / '+table.balls;
+  byId('ball-count').textContent=game.inPlay;
+  byId('reserve-count').textContent=game.reserve+game.queued;
+  byId('reserve-count').classList.toggle('full', game.reserve===8 || game.queued>0);
+  launch.classList.toggle('chaos', game.queued>0);
+  if(game.phase==='over') reward.textContent='';
   const available=game.nextBall;
-  launch.textContent=game.phase==='over'?'Play again':!available?'All launched':game.inPlay?'Launch next ball':'Launch ball';
-  launch.disabled=game.phase!=='over' && (!available || game.phase==='editing' || game.phase==='paused');
+  launch.textContent=game.phase==='over'?'Play again':game.queued?'Chaos ×'+game.queued:!available?'All launched':game.inPlay?'Launch next ball':'Launch ball';
+  launch.disabled=game.phase!=='over' && (game.queued>0 || !available || game.phase==='editing' || game.phase==='paused');
   pause.disabled=game.phase!=='playing'&&game.phase!=='paused';
   pause.textContent=game.phase==='paused'?'Resume game':'Pause game';
 }
@@ -94,7 +106,7 @@ function updateSky(dt) {
 }
 let last = performance.now();
 function frame(now) {
-  game.advance((now-last)/1000);
+  game.advance((now-last)/1000,view.sampleMotion);
   updateSky(Math.min(0.08, Math.max(0, (now-last)/1000)));
   last = now;
   const bank = game.laneBank;

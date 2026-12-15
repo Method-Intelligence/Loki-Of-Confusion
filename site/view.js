@@ -1,5 +1,6 @@
 import * as THREE from '../libraries/three-0.180.0-assets-v1/three.module.min.js';
 import { table } from './table.js';
+import { createTrails } from './trails.js';
 const W=table.width, H=150, colors=table.palette;
 function makeCanvas(w,h){const el=document.createElement('canvas');el.width=w;el.height=h;return el;}
 function ring(c,x,y,r,color,width){c.strokeStyle=color;c.lineWidth=width;c.beginPath();c.arc(x,y,r,0,Math.PI*2);c.stroke();}
@@ -107,14 +108,14 @@ function chuteLights(game) {
     const now=performance.now(), count=game.inPlay;
     if(count<2){step=0;last=0;return null;}
     if(game.phase==='playing'){
-      if(last)step=(step+Math.min(100,now-last)/(count===3?90:160))%5;
+      if(last)step=(step+Math.min(100,now-last)/(count>=3?90:160))%5;
       last=now;
     }else last=0;
     return 105-8*Math.floor(step);
   }
   return {tile,position};
 }
-function make3D(host,game,art){
+function make3D(host,game,art,trails){
   const renderer=new THREE.WebGLRenderer({antialias:true,alpha:false});renderer.setPixelRatio(Math.min(devicePixelRatio,2));host.append(renderer.domElement);
   const scene=new THREE.Scene();scene.background=new THREE.Color('#0b284b');
   const camera=new THREE.OrthographicCamera(-W/2,W/2,75,-75,.1,550);camera.position.set(W/2,-2,300);camera.lookAt(W/2,75,0);
@@ -124,6 +125,21 @@ function make3D(host,game,art){
   const chase=chuteLights(game);
   const arrow=mesh(new THREE.PlaneGeometry(10,8),textured(chase.tile),W-8,105,.05);
   const board=mesh(new THREE.PlaneGeometry(W,H),textured(art,false),W/2,75,0);
+  // Reuse one transparent board layer, behind hardware and opaque balls.
+  const blur=makeCanvas(W*4,H*4), ink=blur.getContext('2d');
+  ink.scale(4,4);
+  const streak=mesh(board.geometry,textured(blur),W/2,H/2,.085);
+  streak.material.map.generateMipmaps=false;
+  streak.material.map.minFilter=THREE.LinearFilter;
+  streak.visible=false;
+  function updateTrails(){
+    const wasVisible=streak.visible;
+    streak.visible=trails.visible();
+    if(!streak.visible || (game.phase==='paused' && wasVisible)) return;
+    ink.clearRect(0,0,W,H);
+    trails.paint(ink);
+    streak.material.map.needsUpdate=true;
+  }
   function rod(x,y,X,Y,r,material,z){const dx=X-x,dy=Y-y;const m=mesh(new THREE.CapsuleGeometry(r,Math.hypot(dx,dy),4,12),material,(x+X)/2,(y+Y)/2,z);m.rotation.z=Math.atan2(-dy,dx)-Math.PI/2;return m;}
   const railMat=mat(colors.mint,.5),goldMat=mat(colors.gold,.28),pedestal=mat('#142d39');
   for(const [x,y,X,Y] of table.rails)rod(x,y,X,Y,.85,railMat,1);
@@ -148,7 +164,14 @@ function make3D(host,game,art){
   const ballGeo=new THREE.SphereGeometry(table.ballRadius,24,18), ballMat=mat('#f3f5f2',.24);
   const shadowGeo=new THREE.CircleGeometry(table.ballRadius*1.20,24);
   const shadowMat=new THREE.MeshBasicMaterial({color:'#06272c',transparent:true,depthWrite:false,opacity:.87});
-  const ballMeshes=game.balls.map(b=>({body:b,sphere:mesh(ballGeo,ballMat,b.x,b.y,table.ballRadius+.28),shadow:mesh(shadowGeo,shadowMat,b.x,b.y,.12)}));
+  const ballMeshes=[];
+  function addBallMeshes(){
+    while(ballMeshes.length<game.balls.length){
+      const body=game.balls[ballMeshes.length];
+      ballMeshes.push({body,sphere:mesh(ballGeo,ballMat,body.x,body.y,table.ballRadius+.28),
+        shadow:mesh(shadowGeo,shadowMat,body.x,body.y,.12)});
+    }
+  }
   function resize(){const w=host.clientWidth,h=host.clientHeight;if(!w||!h)return;renderer.setSize(w,h,false);const halfH=Math.max(73.7,(W/2+.7)*h/w);camera.top=halfH;camera.bottom=-halfH;camera.right=halfH*w/h;camera.left=-camera.right;camera.updateProjectionMatrix();}
   new ResizeObserver(resize).observe(host);resize();
   camera.updateMatrixWorld();
@@ -162,12 +185,14 @@ function make3D(host,game,art){
     bars.forEach((bar,i)=>{const d=game.deflectors[i];bar.visible=d.active;if(!d.active)return;bar.position.set(d.x,H-d.y,1.5);bar.rotation.z=Math.atan2(-d.dy,d.dx)-Math.PI/2;bar.material.emissive.setRGB(d.flash*2,d.flash*3,d.flash*4);});
     caps.forEach(({base,cap,label},i)=>{const b=game.bumpers[i],t=b.flash/.16;for(const part of [base,cap,label]){part.visible=b.active;part.position.x=b.x;part.position.y=H-b.y;}cap.material.emissive.setRGB(t*.55,t*.24,0);label.position.z=3.36+t*.7;});
     const staged=game.nextBall;
+    addBallMeshes();
     for(const {body,sphere,shadow} of ballMeshes){
       sphere.visible=shadow.visible=body.state==='playing'||body===staged;
       if(!sphere.visible)continue;
       sphere.position.set(body.x,H-body.y,table.ballRadius+.28);
       shadow.position.set(body.x+.65,H-body.y-.85,.12);
     }
+    updateTrails();
     renderer.render(scene,camera);}
   function repaint(design){
     function refresh(material,canvas){material.map.image=canvas;material.map.needsUpdate=true;}
@@ -176,12 +201,13 @@ function make3D(host,game,art){
   }
   return {draw,project,repaint};
 }
-function makeFlat(host,game,art){
+function makeFlat(host,game,art,trails){
   const chase=chuteLights(game);
   const canvas=makeCanvas(600,900);host.replaceChildren(canvas);const c=canvas.getContext('2d');let labels=game.bumpers.map(b=>capArt(b));
   function project(x,y){const w=host.clientWidth,h=host.clientHeight,s=Math.min(w/W,h/H);return {x:(w-W*s)/2+x*s,y:(h-H*s)/2+y*s};}
   function draw(){const w=host.clientWidth,h=host.clientHeight,scale=Math.min(w/W,h/H),dpr=Math.min(devicePixelRatio,2);if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);}c.setTransform(dpr,0,0,dpr,0,0);c.fillStyle='#0b284b';c.fillRect(0,0,w,h);c.translate((w-W*scale)/2,(h-H*scale)/2);c.scale(scale,scale);c.drawImage(art,0,0,W,H);
     const arrowY=chase.position();if(arrowY!==null)c.drawImage(chase.tile,W-13,arrowY-4,10,8);
+    if(trails.visible())trails.paint(c);
     const bank=game.laneBank;c.save();c.translate(bank.x,bank.y);drawLaneLights(c,bank);
     for(let i=0;i<=bank.labels.length;i++){const x=(i-bank.labels.length/2)*bank.spacing;line(c,x,-bank.halfLength,x,bank.halfLength,colors.mint,1.7);}c.restore();
     for(const r of table.rails)line(c,...r,colors.mint,1.7);
@@ -193,4 +219,9 @@ function makeFlat(host,game,art){
   function repaint(design){art=makeArt(design);labels=game.bumpers.map((b,i)=>capArt(b,design.images['bumper'+(i+1)]));}
   return {draw,project,repaint};
 }
-export function createView(host,game){const art=makeArt({name:table.name,images:{}});try{return make3D(host,game,art);}catch(error){return makeFlat(host,game,art);}}
+export function createView(host,game){
+  const art=makeArt({name:table.name,images:{}}), trails=createTrails(game);
+  let view;
+  try{view=make3D(host,game,art,trails);}catch(error){view=makeFlat(host,game,art,trails);}
+  return {...view,sampleMotion:trails.sample};
+}
