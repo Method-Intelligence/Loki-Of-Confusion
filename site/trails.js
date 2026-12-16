@@ -1,3 +1,4 @@
+import { retainPixels } from './art-recovery.js';
 // Fire follows simulation samples, including corners between display frames.
 import { table } from './table.js';
 const duration2=.18, duration3=.36;
@@ -5,7 +6,7 @@ function makeGlow(){
   const tile=document.createElement('canvas');tile.width=tile.height=64;
   const c=tile.getContext('2d'),g=c.createRadialGradient(32,32,0,32,32,32);
   for(const [stop,color] of [[0,'#ffffb9'],[.28,'#ffb415ef'],[.5,'#ff5008a8'],[.76,'#ff240842'],[1,'#ff160000']])g.addColorStop(stop,color);
-  c.fillStyle=g;c.fillRect(0,0,64,64);return tile;
+  c.fillStyle=g;c.fillRect(0,0,64,64);retainPixels(tile);return tile;
 }
 export function createTrails(game){
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');

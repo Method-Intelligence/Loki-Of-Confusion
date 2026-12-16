@@ -1,3 +1,4 @@
+import { retainPixels } from './art-recovery.js';
 import { createTemplates, splitSheet } from './templates.js';
 import { createAssetSession } from '../libraries/three-0.180.0-assets-v1/MidomAssets.js';
 import { table } from './table.js';
@@ -43,7 +44,8 @@ export function createArtStudio(game, view) {
     if (images.marquee) {
       header.width = images.marquee.width;
       header.height = images.marquee.height;
-      header.getContext('2d').drawImage(images.marquee, 0, 0);
+      header.getContext('2d',{willReadFrequently:true}).drawImage(images.marquee, 0, 0);
+      retainPixels(header);
     }
   }
   function applyName() {
@@ -84,6 +86,7 @@ export function createArtStudio(game, view) {
           } catch { failed.push(...placements.map(slot => slot.id)); }
         }));
         for(const [key,img] of Object.entries(extracted)) if(!images[key]) images[key]=img;
+        for(const image of Object.values(images))retainPixels(image);
         paint();
       } finally { session.dispose(); }
     }

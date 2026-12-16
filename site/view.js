@@ -1,3 +1,4 @@
+import { retainPixels } from './art-recovery.js';
 import * as THREE from '../libraries/three-0.180.0-assets-v1/three.module.min.js';
 import { table } from './table.js';
 import { createTrails } from './trails.js';
@@ -38,7 +39,7 @@ function paintPortrait(c, image) {
   c.restore();
 }
 function makeArt(design){
-  const art=makeCanvas(W*8,1200),c=art.getContext('2d');c.scale(8,8);
+  const art=makeCanvas(W*8,1200),c=art.getContext('2d',{willReadFrequently:true});c.scale(8,8);
   const wash=c.createLinearGradient(0,0,90,150);wash.addColorStop(0,colors.felt);wash.addColorStop(.62,'#103d7c');wash.addColorStop(1,'#092851');c.fillStyle=wash;c.fillRect(0,0,W,H);
   if(design.images.portrait) paintPortrait(c,design.images.portrait);
   else if(design.images.surface){
@@ -66,7 +67,7 @@ function makeArt(design){
   }
   return art;
 }
-function capArt(b,image){const canvas=makeCanvas(160,160),c=canvas.getContext('2d');c.translate(80,80);disc(c,0,0,78,colors.ink);disc(c,0,0,67,colors.accent);ring(c,0,0,57,colors.ink,3);line(c,-31,-26,31,-26,colors.gold,3);line(c,-31,27,31,27,colors.gold,3);if(image){
+function capArt(b,image){const canvas=makeCanvas(160,160),c=canvas.getContext('2d',{willReadFrequently:true});c.translate(80,80);disc(c,0,0,78,colors.ink);disc(c,0,0,67,colors.accent);ring(c,0,0,57,colors.ink,3);line(c,-31,-26,31,-26,colors.gold,3);line(c,-31,27,31,27,colors.gold,3);if(image){
     c.save();c.beginPath();c.arc(0,0,68,0,Math.PI*2);c.clip();cover(c,image,-68,-68,136,136);c.restore();
     c.fillStyle='#072951df';c.fillRect(-37,23,74,24);text(c,String(b.points),0,35,20,'#fff',69);
   } else text(c,String(b.points),0,1,42,'#0b2c5a',98);return canvas;}
@@ -91,8 +92,6 @@ function drawLaneLights(c,bank){
     c.restore();
   });
 }
-// Draw the opaque table first. Decals test depth but never mask the surface behind them.
-function textured(canvas, decal = true){const map=new THREE.CanvasTexture(canvas);map.colorSpace=THREE.SRGBColorSpace;return new THREE.MeshBasicMaterial({map,transparent:decal,depthWrite:!decal});}
 // Move one illuminated chevron over the five printed launch arrows.
 function chuteLights(game) {
   const tile=makeCanvas(120,96), c=tile.getContext('2d');
@@ -113,6 +112,7 @@ function chuteLights(game) {
     }else last=0;
     return 105-8*Math.floor(step);
   }
+  retainPixels(tile);
   return {tile,position};
 }
 // Transient light on the playfield. Keep the art and the steel balls unobscured.
@@ -140,57 +140,29 @@ function paintHits(c,game){
   }
   c.restore();
 }
-function make3D(host,game,art,trails){
-  const renderer=new THREE.WebGLRenderer({antialias:true,alpha:false});renderer.setPixelRatio(Math.min(devicePixelRatio,2));host.append(renderer.domElement);
-  const scene=new THREE.Scene();scene.background=new THREE.Color('#0b284b');
+// WebGL draws only solid hardware. The artwork and lighting are independent layers.
+function make3D(host,game,trails){
+  const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
+  renderer.setClearColor(0,0);
+  const canvas=renderer.domElement;
+  let lost=false;
+  canvas.addEventListener('webglcontextlost',()=>{lost=true;});
+  host.replaceChildren(canvas);
+  const scene=new THREE.Scene();
   const camera=new THREE.OrthographicCamera(-W/2,W/2,75,-75,.1,550);camera.position.set(W/2,-2,300);camera.lookAt(W/2,75,0);
   scene.add(new THREE.HemisphereLight(0xecfaff,0x416579,1.7));const sun=new THREE.DirectionalLight(0xe3f7ff,2.6);sun.position.set(-65,120,150);scene.add(sun);
   const mat=(color,metalness=.2)=>new THREE.MeshStandardMaterial({color,metalness,roughness:.34});
   function mesh(geometry,material,x,y,z){const m=new THREE.Mesh(geometry,material);m.position.set(x,H-y,z);scene.add(m);return m;}
-  const chase=chuteLights(game);
-  const arrow=mesh(new THREE.PlaneGeometry(10,8),textured(chase.tile),W-8,105,.05);
-  const board=mesh(new THREE.PlaneGeometry(W,H),textured(art,false),W/2,75,0);
-  // Reuse one transparent board layer, behind hardware and opaque balls.
-  const blur=makeCanvas(W*4,H*4), ink=blur.getContext('2d');
-  ink.scale(4,4);
-  const streak=mesh(board.geometry,textured(blur),W/2,H/2,.085);
-  streak.material.map.generateMipmaps=false;
-  streak.material.map.minFilter=THREE.LinearFilter;
-  streak.visible=false;
-  let pausedLayer=false;
-  function updateEffects(){
-    const hits=game.bumpers.some(hasHit)||game.deflectors.some(hasHit);
-    const moving=trails.visible();
-    streak.visible=hits||moving;
-    const paused=game.phase==='paused';
-    if(!streak.visible){pausedLayer=false;return;}
-    if(paused && pausedLayer)return;
-    pausedLayer=paused;
-    ink.clearRect(0,0,W,H);
-    if(hits)paintHits(ink,game);
-    if(moving)trails.paint(ink);
-    streak.material.map.needsUpdate=true;
-  }
   function rod(x,y,X,Y,r,material,z){const dx=X-x,dy=Y-y;const m=mesh(new THREE.CapsuleGeometry(r,Math.hypot(dx,dy),4,12),material,(x+X)/2,(y+Y)/2,z);m.rotation.z=Math.atan2(-dy,dx)-Math.PI/2;return m;}
   const railMat=mat(colors.mint,.5),goldMat=mat(colors.gold,.28),pedestal=mat('#142d39');
   for(const [x,y,X,Y] of table.rails)rod(x,y,X,Y,.85,railMat,1);
   const bars=game.deflectors.map(d=>rod(d.x-d.dx,d.y-d.dy,d.x+d.dx,d.y+d.dy,1.35,mat('#9bafff',.18),1.5));
   const bank=game.laneBank,bankWidth=bank.spacing*bank.labels.length;
   const dividerMeshes=Array.from({length:bank.labels.length+1},()=>rod(0,-bank.halfLength,0,bank.halfLength,.85,railMat,1));
-  const laneCanvas=makeCanvas(Math.ceil(bankWidth*12),Math.ceil(bank.halfLength*24));
-  const laneDecal=mesh(new THREE.PlaneGeometry(bankWidth,bank.halfLength*2),textured(laneCanvas),bank.x,bank.y,.18);
-  let paintedMask=-1;
   function updateBank(){
-    const mask=bank.lampMask | (bank.pulseMask << bank.labels.length);
-    if(mask!==paintedMask){
-      const c=laneCanvas.getContext('2d');c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,laneCanvas.width,laneCanvas.height);
-      c.translate(laneCanvas.width/2,laneCanvas.height/2);c.scale(laneCanvas.width/bankWidth,laneCanvas.height/(2*bank.halfLength));drawLaneLights(c,bank);
-      laneDecal.material.map.needsUpdate=true;paintedMask=mask;
-    }
-    laneDecal.position.set(bank.x,H-bank.y,.18);
     dividerMeshes.forEach((m,i)=>m.position.set(bank.x-bankWidth/2+i*bank.spacing,H-bank.y,1));
   }
-  const caps=game.bumpers.map(b=>{const base=mesh(new THREE.CylinderGeometry(b.radius,b.radius+.45,2.2,40),pedestal,b.x,b.y,1.2);base.rotation.x=Math.PI/2;const cap=mesh(new THREE.CylinderGeometry(b.radius*.95,b.radius,1.6,40),mat(colors.gold),b.x,b.y,2.5);cap.rotation.x=Math.PI/2;const label=mesh(new THREE.CircleGeometry(b.radius*.965,64),textured(capArt(b)),b.x,b.y,3.36);return {base,cap,label};});
+  const caps=game.bumpers.map(b=>{const base=mesh(new THREE.CylinderGeometry(b.radius,b.radius+.45,2.2,40),pedestal,b.x,b.y,1.2);base.rotation.x=Math.PI/2;const cap=mesh(new THREE.CylinderGeometry(b.radius*.95,b.radius,1.6,40),mat(colors.gold),b.x,b.y,2.5);cap.rotation.x=Math.PI/2;return {base,cap};});
   const bats=game.flippers.map(f=>{const body=rod(0,0,table.flipperLength,0,table.flipperRadius,goldMat,2);const pin=mesh(new THREE.CylinderGeometry(1.3,1.3,1.1,24),pedestal,f.x,f.y,4.2);pin.rotation.x=Math.PI/2;return {body,pin};});
   const ballGeo=new THREE.SphereGeometry(table.ballRadius,24,18), ballMat=mat('#f3f5f2',.24);
   const hotBall=mat('#fff4ad',.12,.23);
@@ -205,15 +177,20 @@ function make3D(host,game,art,trails){
         shadow:mesh(shadowGeo,shadowMat,body.x,body.y,.12)});
     }
   }
-  function resize(){const w=host.clientWidth,h=host.clientHeight;if(!w||!h)return;renderer.setSize(w,h,false);const halfH=Math.max(73.7,(W/2+.7)*h/w);camera.top=halfH;camera.bottom=-halfH;camera.right=halfH*w/h;camera.left=-camera.right;camera.updateProjectionMatrix();}
-  new ResizeObserver(resize).observe(host);resize();
   camera.updateMatrixWorld();
+  let width=0,height=0;
+  function resize(w,h,dpr){
+    width=w;height=h;
+    renderer.setDrawingBufferSize(w,h,dpr);
+    const halfH=Math.max(73.7,(W/2+.7)*h/w);
+    camera.top=halfH;camera.bottom=-halfH;
+    camera.right=halfH*w/h;camera.left=-camera.right;camera.updateProjectionMatrix();
+  }
   function project(x,y,z=0){
     const p=new THREE.Vector3(x,H-y,z).project(camera);
-    return {x:(p.x+1)*host.clientWidth/2, y:(1-p.y)*host.clientHeight/2};
+    return {x:(p.x+1)*width/2,y:(1-p.y)*height/2};
   }
   function draw(){
-    const y=chase.position();arrow.visible=y!==null;if(arrow.visible)arrow.position.y=H-y;
     updateBank();
     game.flippers.forEach((f,i)=>{
       const {body,pin}=bats[i];
@@ -225,7 +202,7 @@ function make3D(host,game,art,trails){
       body.rotation.z=Math.atan2(-dy,dx)-Math.PI/2;
     });
     bars.forEach((bar,i)=>{const d=game.deflectors[i];bar.visible=d.active;if(!d.active)return;bar.position.set(d.x,H-d.y,1.5);bar.rotation.z=Math.atan2(-d.dy,d.dx)-Math.PI/2;bar.material.color.set(d.power===0?colors.mint:'#9bafff');const t=hasHit(d)?d.flash/.18:0;bar.material.emissive.setRGB(t*.38,t*.88,t);});
-    caps.forEach(({base,cap,label},i)=>{const b=game.bumpers[i],t=hasHit(b)?b.flash/.16:0;for(const part of [base,cap,label]){part.visible=b.active;part.position.x=b.x;part.position.y=H-b.y;}cap.material.emissive.setRGB(t*.55,t*.24,0);label.position.z=3.36+t*.7;});
+    caps.forEach(({base,cap},i)=>{const b=game.bumpers[i],t=hasHit(b)?b.flash/.16:0;for(const part of [base,cap]){part.visible=b.active;part.position.x=b.x;part.position.y=H-b.y;}cap.material.emissive.setRGB(t*.55,t*.24,0);});
     const staged=game.nextBall;
     addBallMeshes();
     const fire=trails.visible();
@@ -238,28 +215,29 @@ function make3D(host,game,art,trails){
       sphere.position.set(body.x,H-body.y,table.ballRadius+.28);
       shadow.position.set(body.x+.65,H-body.y-.85,.12);
     }
-    updateEffects();
-    renderer.render(scene,camera);}
-  function repaint(design){
-    function refresh(material,canvas){material.map.image=canvas;material.map.needsUpdate=true;}
-    refresh(board.material,makeArt(design));
-    caps.forEach(({label},i)=>refresh(label.material,capArt(game.bumpers[i],design.images['bumper'+(i+1)])));
+    renderer.render(scene,camera);
   }
-  return {draw,project,repaint};
+  return {draw,project,resize,get lost(){return lost;},dispose(){renderer.dispose();}};
 }
-function makeFlat(host,game,art,trails){
-  const chase=chuteLights(game);
-  const canvas=makeCanvas(600,900);host.replaceChildren(canvas);const c=canvas.getContext('2d');let labels=game.bumpers.map(b=>capArt(b));
-  function project(x,y){const w=host.clientWidth,h=host.clientHeight,s=Math.min(w/W,h/H);return {x:(w-W*s)/2+x*s,y:(h-H*s)/2+y*s};}
-  function draw(){const w=host.clientWidth,h=host.clientHeight,scale=Math.min(w/W,h/H),dpr=Math.min(devicePixelRatio,2);if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);}c.setTransform(dpr,0,0,dpr,0,0);c.fillStyle='#0b284b';c.fillRect(0,0,w,h);c.translate((w-W*scale)/2,(h-H*scale)/2);c.scale(scale,scale);c.drawImage(art,0,0,W,H);
-    const arrowY=chase.position();if(arrowY!==null)c.drawImage(chase.tile,W-13,arrowY-4,10,8);
-    if(game.bumpers.some(hasHit)||game.deflectors.some(hasHit))paintHits(c,game);
-    const fire=trails.visible();if(fire)trails.paint(c);
-    const bank=game.laneBank;c.save();c.translate(bank.x,bank.y);drawLaneLights(c,bank);
+function makeFlat(host,game,trails){
+  const canvas=makeCanvas(1,1),c=canvas.getContext('2d',{willReadFrequently:true});
+  host.replaceChildren(canvas);
+  let scale=1,left=0,top=0,ratio=1;
+  function resize(w,h,dpr){
+    canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);
+    scale=Math.min(w/W,h/H);left=(w-W*scale)/2;top=(h-H*scale)/2;
+    ratio=dpr;
+  }
+  function project(x,y){return {x:left+x*scale,y:top+y*scale};}
+  function draw(){
+    c.resetTransform();c.clearRect(0,0,canvas.width,canvas.height);
+    c.setTransform(ratio*scale,0,0,ratio*scale,ratio*left,ratio*top);
+    const fire=trails.visible();
+    const bank=game.laneBank;c.save();c.translate(bank.x,bank.y);
     for(let i=0;i<=bank.labels.length;i++){const x=(i-bank.labels.length/2)*bank.spacing;line(c,x,-bank.halfLength,x,bank.halfLength,colors.mint,1.7);}c.restore();
     for(const r of table.rails)line(c,...r,colors.mint,1.7);
     for(const d of game.deflectors)if(d.active)line(c,d.x-d.dx,d.y-d.dy,d.x+d.dx,d.y+d.dy,hasHit(d)?'#ffffff':d.power===0?colors.mint:'#a1b6ff',2.7);
-    game.bumpers.forEach((b,i)=>{if(!b.active)return;disc(c,b.x,b.y+.7,b.radius+.6,colors.gold);c.drawImage(labels[i],b.x-b.radius,b.y-b.radius,b.radius*2,b.radius*2);if(hasHit(b))ring(c,b.x,b.y,b.radius+.7,colors.ink,.8);});
+    game.bumpers.forEach((b,i)=>{if(!b.active)return;disc(c,b.x,b.y+.7,b.radius+.6,colors.gold);if(hasHit(b))ring(c,b.x,b.y,b.radius+.7,colors.ink,.8);});
     for(const f of game.flippers)if(f.active){line(c,f.x,f.y,f.x+f.side*table.flipperLength*Math.cos(f.angle),f.y+table.flipperLength*Math.sin(f.angle),colors.gold,2*table.flipperRadius);disc(c,f.x,f.y,1.2,colors.felt);}
     const staged=game.nextBall;
     for(const ball of game.balls){if(ball.state!=='playing'&&ball!==staged)continue;const {x,y}=ball;
@@ -268,12 +246,87 @@ function makeFlat(host,game,art,trails){
       disc(c,x,y,table.ballRadius,lit?'#ffae24':'#b3c6c5');
       if(lit)disc(c,x-.2,y-.3,table.ballRadius*.84,'#fffaad');
       disc(c,x-.6,y-.8,.85,'#fffbed');}}
-  function repaint(design){art=makeArt(design);labels=game.bumpers.map((b,i)=>capArt(b,design.images['bumper'+(i+1)]));}
-  return {draw,project,repaint};
+  return {draw,project,resize};
+}
+function setPrint(slot,canvas){
+  retainPixels(canvas);
+  slot.replaceChildren(canvas);
 }
 export function createView(host,game){
-  const art=makeArt({name:table.name,images:{}}), trails=createTrails(game);
-  let view;
-  try{view=make3D(host,game,art,trails);}catch(error){view=makeFlat(host,game,art,trails);}
-  return {...view,sampleMotion:trails.sample};
+  const root=document.createElement('div');
+  root.style.cssText='position:absolute;inset:0;overflow:hidden;pointer-events:none;isolation:isolate;background:#0b284b';
+  host.prepend(root);
+  function layer(name){
+    const el=document.createElement('div');el.className=name;
+    el.style.position='absolute';root.append(el);return el;
+  }
+  const board=layer('playfield-print'),effects=layer('playfield-lights');
+  const hardware=layer('playfield-hardware');hardware.style.inset='0';
+  const caps=game.bumpers.map(()=>layer('bumper-print'));
+  const trails=createTrails(game),chase=chuteLights(game),bank=game.laneBank;
+  const fx=makeCanvas(W*4,H*4),ink=fx.getContext('2d',{willReadFrequently:true});
+  effects.append(fx);
+  let previous='',animated=false;
+  fx.addEventListener('contextrestored',()=>{previous='';});
+  function paintEffects(){
+    const y=chase.position(),fire=trails.visible();
+    const hits=game.bumpers.some(hasHit)||game.deflectors.some(hasHit);
+    const key=[bank.x,bank.y,bank.lampMask,bank.pulseMask,y,fire,hits,game.phase].join('/');
+    const active=hits||(fire&&game.phase==='playing');
+    if(!active&&!animated&&key===previous)return;
+    previous=key;animated=active;
+    ink.setTransform(4,0,0,4,0,0);ink.clearRect(0,0,W,H);
+    if(y!==null)ink.drawImage(chase.tile,W-13,y-4,10,8);
+    if(hits)paintHits(ink,game);
+    if(fire)trails.paint(ink);
+    ink.save();ink.translate(bank.x,bank.y);drawLaneLights(ink,bank);ink.restore();
+  }
+  let view,width=0,height=0,density=0;
+  function fallback(error){
+    console.warn('Continuing pinball in 2D',error);
+    const old=view;
+    view=makeFlat(hardware,game,trails);width=0;
+    try {old?.dispose();} catch { /* The context may already be gone. */ }
+  }
+  try {view=make3D(hardware,game,trails);} catch(error){fallback(error);}
+  const project=(...args)=>view.project(...args);
+  function place(slot,x,y,w,h,z=0){
+    const a=project(x,y,z),b=project(x+w,y+h,z);
+    Object.assign(slot.style,{left:a.x+'px',top:a.y+'px',width:(b.x-a.x)+'px',height:(b.y-a.y)+'px'});
+  }
+  const positions=caps.map(()=>({}));
+  function resize(){
+    const w=host.clientWidth,h=host.clientHeight,dpr=Math.min(devicePixelRatio,2);
+    if(!w||!h||(width===w&&height===h&&density===dpr))return;
+    view.resize(w,h,dpr);width=w;height=h;density=dpr;
+    place(board,0,0,W,H);place(effects,0,0,W,H);
+    positions.forEach(p=>{p.x=null;});
+  }
+  function alignCaps(){
+    caps.forEach((slot,i)=>{
+      const b=game.bumpers[i],p=positions[i];
+      if(p.active!==b.active){slot.hidden=!b.active;p.active=b.active;}
+      if(!b.active)return;
+      const z=3.36+(hasHit(b)?b.flash/.16:0)*.7,r=b.radius*.965;
+      if(p.x===b.x&&p.y===b.y&&p.z===z&&p.r===r)return;
+      place(slot,b.x-r,b.y-r,2*r,2*r,z);
+      Object.assign(p,{x:b.x,y:b.y,z,r});
+    });
+  }
+  function repaint(design){
+    setPrint(board,makeArt(design));
+    caps.forEach((slot,i)=>setPrint(slot,capArt(game.bumpers[i],design.images['bumper'+(i+1)])));
+  }
+  function draw(){
+    if(view.lost)fallback('WebGL context lost');
+    try {resize();view.draw();} catch(error){
+      if(!view.dispose)throw error;
+      fallback(error);resize();view.draw();
+    }
+    alignCaps();paintEffects();
+  }
+  resize();alignCaps();
+  new ResizeObserver(resize).observe(host);
+  repaint({name:table.name,images:{}});
+  return {draw,project,repaint,sampleMotion:trails.sample};
 }
